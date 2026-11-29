@@ -51,6 +51,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.suqi8.coui.kmp.basic.Icon
+import io.github.suqi8.coui.kmp.basic.BasicComponent
 import io.github.suqi8.coui.kmp.basic.IconButton
 import io.github.suqi8.coui.kmp.basic.Scaffold
 import io.github.suqi8.coui.kmp.icon.COUIIcons
@@ -311,11 +312,10 @@ private fun DisabledAppsActionRow(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    BasicText(
-        text = androidx.compose.ui.res.stringResource(titleRes),
-        style = COUITheme.textStyles.body1.copy(color = COUITheme.colorScheme.onSurface),
-        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+    BasicComponent(
+        title = androidx.compose.ui.res.stringResource(titleRes),
+        enabled = enabled,
+        onClick = onClick,
     )
 }
 

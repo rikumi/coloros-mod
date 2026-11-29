@@ -230,5 +230,6 @@
     <string name="ui_launcher_folder_corner_radius">桌面文件夹圆角大小</string>
     <string name="ui_launcher_folder_disable_smooth_corners">取消文件夹图标平滑圆角</string>
     <string name="ui_system_monet_oled_black">系统级 Monet 纯黑配色</string>
+    <string name="ui_system_monet_oled_black_subtitle">开启后将无法更换系统主题色</string>
     <string name="ui_system_monet_oled_black_failed">修改失败：%1$s</string>
 </resources>

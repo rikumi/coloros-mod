@@ -155,6 +155,7 @@ public final class PasswordInputHooks {
     public static void hookBouncerBackgroundBrightness(
             final XC_LoadPackage.LoadPackageParam lpparam) {
         BouncerBackgroundBrightnessHooks.hook(lpparam);
+        if (android.os.Build.VERSION.SDK_INT <= 35 && LegacyBouncerBrightnessHooks.hook(lpparam)) return;
         try {
             XposedHelpers.findAndHookMethod(
                     CLS_PANEL_BLUR_EX_KT, lpparam.classLoader,
@@ -198,58 +199,7 @@ public final class PasswordInputHooks {
         } catch (Throwable t) {
             log("HOOK FAIL bouncer_brightness :: " + Log.getStackTraceString(t));
 
-            try {
-                XposedHelpers.findAndHookMethod(
-                        "com.oplus.systemui.statusbar.phone.ScrimControllerExImp",
-                        lpparam.classLoader, "getPanelPlatformMixConfig",
-                        new XC_MethodHook() {
-                            @Override protected void afterHookedMethod(MethodHookParam param) {
-                                try {
-                                    if (!readBool(KEY_KEYGUARD_BOUNCER_BRIGHTNESS_ENABLED, false)
-                                            || !isLegacyBouncerMix(param.thisObject)) return;
-                                    Object config = param.getResult();
-                                    if (config == null) return;
-                                    Object mixColor = XposedHelpers.callMethod(config, "getMixColor");
-                                    if (mixColor == null || XposedHelpers.getIntField(mixColor, "mode")
-                                            != MIX_MODE_LUMINOSITY) return;
-                                    int top = XposedHelpers.getIntField(mixColor, "topLayerColor");
-                                    int bottom = XposedHelpers.getIntField(mixColor, "bottomLayerColor");
-                                    int brightness = readInt(KEY_KEYGUARD_BOUNCER_BRIGHTNESS,
-                                            KEYGUARD_BOUNCER_BRIGHTNESS_DEFAULT);
-                                    brightness = Math.max(0, Math.min(KEYGUARD_BOUNCER_BRIGHTNESS_MAX, brightness));
-                                    int gray = Math.round(Color.red(top)
-                                            * (brightness / (float) KEYGUARD_BOUNCER_BRIGHTNESS_MAX));
-                                    Object replacementMix = XposedHelpers.newInstance(mixColor.getClass(),
-                                            MIX_MODE_LUMINOSITY,
-                                            Color.argb(Color.alpha(top), gray, gray, gray), bottom);
-                                    Object replacement = XposedHelpers.newInstance(config.getClass(), replacementMix);
-                                    XposedHelpers.callMethod(replacement, "setAlphaWithBlurAmount",
-                                            XposedHelpers.callMethod(config, "getAlphaWithBlurAmount"));
-                                    param.setResult(replacement);
-                                } catch (Throwable error) {
-                                    log("legacy bouncer_brightness mix update failed: " + error);
-                                }
-                            }
-                        });
-                log("HOOK OK ScrimControllerExImp#getPanelPlatformMixConfig (legacy bouncer_brightness)");
-            } catch (Throwable legacyError) {
-                log("HOOK FAIL legacy bouncer_brightness :: " + Log.getStackTraceString(legacyError));
-            }
-        }
-    }
-
-    private static boolean isLegacyBouncerMix(Object scrimExtension) {
-        try {
-            if (XposedHelpers.getBooleanField(scrimExtension, "isEnteringBouncer")) return true;
-        } catch (Throwable ignored) { }
-        try {
-            Object controller = XposedHelpers.callMethod(scrimExtension, "getScrimController");
-            Object state = XposedHelpers.callMethod(controller, "getState");
-            Class<?> scrimState = XposedHelpers.findClass("com.android.systemui.statusbar.phone.ScrimState",
-                    scrimExtension.getClass().getClassLoader());
-            return state == XposedHelpers.getStaticObjectField(scrimState, "BOUNCER");
-        } catch (Throwable ignored) {
-            return false;
+            LegacyBouncerBrightnessHooks.hook(lpparam);
         }
     }
 

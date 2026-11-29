@@ -214,5 +214,6 @@
     <string name="ui_launcher_folder_corner_radius">Desktop folder corner radius</string>
     <string name="ui_launcher_folder_disable_smooth_corners">Disable smooth folder icon corners</string>
     <string name="ui_system_monet_oled_black">System-wide Monet pure black palette</string>
+    <string name="ui_system_monet_oled_black_subtitle">The system theme color cannot be changed while enabled</string>
     <string name="ui_system_monet_oled_black_failed">Could not apply palette: %1$s</string>
 </resources>

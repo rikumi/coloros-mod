@@ -61,13 +61,13 @@ final class LauncherIconAppearanceHooks {
                         }
                     }
                 });
-        XC_MethodHook label = new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam p) {
-                if (active) trackFont((TextView) p.thisObject);
-            }
-        };
-        XposedBridge.hookAllMethods(bubbleClass, "onMeasure", label);
-        XposedBridge.hookAllMethods(bubbleClass, "onAttachedToWindow", label);
+        hookLabelLifecycle(bubbleClass);
+        try {
+            // ColorOS 15's concrete icon view can finish its own size setup after
+            // the BubbleTextView callback has returned.
+            hookLabelLifecycle(XposedHelpers.findClass(
+                    "com.android.launcher3.OplusBubbleTextView", lp.classLoader));
+        } catch (XposedHelpers.ClassNotFoundError ignored) { /* Not present on every ROM. */ }
         try {
             Class<?> preview = XposedHelpers.findClass(
                     "com.android.launcher3.folder.OplusPreviewBackground", lp.classLoader);
@@ -127,6 +127,30 @@ final class LauncherIconAppearanceHooks {
         } catch (Throwable error) { log("launcher folder icon corners unavailable: " + error); }
     }
 
+    private static void hookLabelLifecycle(Class<?> type) {
+        for (String name : new String[] { "onMeasure", "onAttachedToWindow" }) {
+            // Compiled callbacks may have inlined the native TextView size setter.
+            for (java.lang.reflect.Method method : type.getDeclaredMethods())
+                if (method.getName().equals(name)) XposedBridge.deoptimize(method);
+            XposedBridge.hookAllMethods(type, name, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    if (active) trackFont((TextView) p.thisObject);
+                }
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (!active || p.hasThrowable() || !readBoolCached(FONT_ENABLED, false)) return;
+                    TextView text = (TextView) p.thisObject;
+                    if (!supported(text)) return;
+                    FONTS.putIfAbsent(text, text.getTextSize());
+                    try {
+                        // Recheck the concrete view's final size. A correction at
+                        // measure end must not schedule another measure forever.
+                        applyFontUnchecked(text, !name.equals("onMeasure"));
+                    } catch (Throwable error) { report(error); }
+                }
+            });
+        }
+    }
+
     private static boolean supported(TextView text) {
         if (bubbleClass == null || !bubbleClass.isInstance(text)) return false;
         Object parent = text.getParent();
@@ -154,6 +178,10 @@ final class LauncherIconAppearanceHooks {
     }
 
     private static void applyFontUnchecked(TextView text) {
+        applyFontUnchecked(text, true);
+    }
+
+    private static void applyFontUnchecked(TextView text, boolean relayout) {
         if (!supported(text)) return;
         Float original = FONTS.get(text);
         if (original == null) return;
@@ -162,9 +190,9 @@ final class LauncherIconAppearanceHooks {
         boolean disabled = XposedHelpers.getBooleanField(text, "mDisableRelayout");
         APPLYING.set(true);
         try {
-            XposedHelpers.setBooleanField(text, "mDisableRelayout", false);
+            XposedHelpers.setBooleanField(text, "mDisableRelayout", !relayout);
             text.setTextSize(TypedValue.COMPLEX_UNIT_PX, px);
-            text.requestLayout();
+            if (relayout) text.requestLayout();
             text.invalidate();
         } finally {
             XposedHelpers.setBooleanField(text, "mDisableRelayout", disabled);

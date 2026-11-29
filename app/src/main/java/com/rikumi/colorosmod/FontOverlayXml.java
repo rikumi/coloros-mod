@@ -23,8 +23,13 @@ public final class FontOverlayXml {
         return parser.parse(new ByteArrayInputStream(original));
     }
     public static byte[] rewrite(byte[] original, Map<String, List<Source>> selected) throws Exception {
+        return rewrite(original, selected, Locale.getDefault().toLanguageTag());
+    }
+    public static byte[] rewrite(byte[] original, Map<String, List<Source>> selected,
+                                 String defaultLanguages) throws Exception {
         Document document = parse(original);
         NodeList families = document.getElementsByTagName("family");
+        List<Element> chineseFamilies = new ArrayList<>();
         for (int i = 0; i < families.getLength(); i++) {
             Element family = (Element) families.item(i);
             String name = family.getAttribute("name");
@@ -46,8 +51,40 @@ public final class FontOverlayXml {
             if (role.equals("zh") && originals.stream().allMatch(FontOverlayXml::serif)) continue;
             // Keep separate serif fallbackFor entries in mixed CJK families.
             for (Element font : originals) if (!role.equals("zh") || !serif(font)) family.removeChild(font);
-            appendFonts(document, family, selected.get(role), language, role.equals("mono"));
+            String matchingLanguage = role.equals("zh") && language.isEmpty()
+                    ? defaultCjkLanguage(defaultLanguages, Collections.singletonList(family)) : language;
+            appendFonts(document, family, selected.get(role), matchingLanguage, role.equals("mono"));
             family.removeAttribute("supportedAxes");
+            if (role.equals("zh") && family.getAttribute("name").isEmpty()
+                    && !family.getAttribute("ignore").equals("true")
+                    && family.getParentNode() == document.getDocumentElement()) chineseFamilies.add(family);
+        }
+        if (!chineseFamilies.isEmpty()) {
+            // Native WebView fallback may have no CJK language, or only "zh".
+            // Put the system's default CJK face before the regional alternatives,
+            // rather than letting their XML/TTC order pick HK, TW or JP.
+            String language = defaultCjkLanguage(defaultLanguages, chineseFamilies);
+            Element preferred = document.createElement("family");
+            preferred.setAttribute("lang", language);
+            String variant = chineseFamilies.get(0).getAttribute("variant");
+            if (!variant.isEmpty()) preferred.setAttribute("variant", variant);
+            appendFonts(document, preferred, selected.get("zh"), language, false);
+            Element first = chineseFamilies.get(0);
+            for (int i = 0; i < families.getLength(); i++) {
+                Element candidate = (Element) families.item(i);
+                if (candidate == first) break;
+                if (candidate.getParentNode() != document.getDocumentElement()
+                        || !candidate.getAttribute("name").isEmpty()
+                        || candidate.getAttribute("ignore").equals("true")) continue;
+                String tag = candidate.getAttribute("lang");
+                List<Element> fonts = directFonts(candidate);
+                if ((tag.startsWith("ja") || tag.startsWith("ko")) && !fonts.isEmpty()
+                        && !fonts.stream().allMatch(FontOverlayXml::serif)) {
+                    first = candidate;
+                    break;
+                }
+            }
+            document.getDocumentElement().insertBefore(preferred, first);
         }
         if (selected.containsKey("mono")) {
             NodeList aliases = document.getElementsByTagName("alias");
@@ -73,6 +110,17 @@ public final class FontOverlayXml {
                 document.getDocumentElement().insertBefore(family, firstFallback);
         }
         return serialize(document);
+    }
+
+    private static String defaultCjkLanguage(String languages, List<Element> chineseFamilies) {
+        for (String tag : languages.split(",")) {
+            Locale locale = Locale.forLanguageTag(tag.trim().replace('_', '-'));
+            if (Arrays.asList("zh", "ja", "ko").contains(locale.getLanguage())) return locale.toLanguageTag();
+        }
+        // A non-CJK system language still has a firmware-selected Chinese fallback.
+        for (Element family : chineseFamilies) for (String tag : family.getAttribute("lang").split(","))
+            if (tag.trim().startsWith("zh")) return tag.trim();
+        return "zh-Hans";
     }
 
     /** Skia prepends the partition's fonts directory, so walk back to / before entering /data. */

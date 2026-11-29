@@ -374,11 +374,14 @@ private val NOTIF: List<SettingsItem> = listOf(
     SelectItem(ChargingInfoHooks.KEY, R.string.ui_statusbar_charging_info,
         listOf(R.string.ui_charging_info_off, R.string.ui_charging_info_power, R.string.ui_charging_info_voltage_current,
             R.string.ui_charging_info_power_protocol),
-        masterManaged = true, masterEnabledValue = 1),
+        masterManaged = true, masterEnabledValue = 3),
     SwitchItem("hide_roaming_icon", R.string.ui_hide_roaming),
-    SelectItem("signal_network_type_mode", R.string.ui_signal_network_type, listOf(R.string.ui_option_default_display, R.string.ui_option_separate_display, R.string.ui_option_hide)),
-    SelectItem("status_bar_clock_font", R.string.ui_statusbar_font, listOf(R.string.ui_option_system_default, R.string.ui_font_inter, R.string.ui_font_manrope, R.string.ui_font_rubik, R.string.ui_font_lato, R.string.ui_font_figtree)),
-    SelectItem("status_bar_clock_weight", R.string.ui_statusbar_weight, listOf(R.string.ui_option_follow_system, R.string.ui_weight_100, R.string.ui_weight_200, R.string.ui_weight_300, R.string.ui_weight_400, R.string.ui_weight_500, R.string.ui_weight_600, R.string.ui_weight_700, R.string.ui_weight_800, R.string.ui_weight_900)),
+    SelectItem("signal_network_type_mode", R.string.ui_signal_network_type, listOf(R.string.ui_option_default_display, R.string.ui_option_separate_display, R.string.ui_option_hide),
+        masterManaged = true, masterEnabledValue = 1),
+    SelectItem("status_bar_clock_font", R.string.ui_statusbar_font, listOf(R.string.ui_option_system_default, R.string.ui_font_inter, R.string.ui_font_manrope, R.string.ui_font_rubik, R.string.ui_font_lato, R.string.ui_font_figtree),
+        masterManaged = true, masterEnabledValue = 2),
+    SelectItem("status_bar_clock_weight", R.string.ui_statusbar_weight, listOf(R.string.ui_option_follow_system, R.string.ui_weight_100, R.string.ui_weight_200, R.string.ui_weight_300, R.string.ui_weight_400, R.string.ui_weight_500, R.string.ui_weight_600, R.string.ui_weight_700, R.string.ui_weight_800, R.string.ui_weight_900),
+        masterManaged = true, masterEnabledValue = 6),
     SelectItem("statusbar_lyric_mode", R.string.ui_statusbar_lyric,
         listOf(R.string.ui_lyric_mode_off, R.string.ui_lyric_mode_notification),
         masterManaged = true, masterEnabledValue = 1),
@@ -394,6 +397,11 @@ private val HIDDEN: List<SettingsItem> = listOf(
     SwitchItem("hide_apps_title_folder_enabled", R.string.ui_hide_apps_folder_title),
     GroupTitleItem(R.string.ui_fully_hidden_apps),
     SwitchItem("hidden_launcher_apps_enabled", R.string.ui_hidden_launcher_apps),
+)
+
+private val DISABLED_APPS: List<SettingsItem> = listOf(
+    SwitchItem(XposedInit.KEY_DISABLE_APPS_NOVERIFY_ENABLED, R.string.ui_disable_no_password),
+    SwitchItem(XposedInit.KEY_HIDE_DISABLED_APPS_ENABLED, R.string.ui_hide_in_app_management),
 )
 
 // 小窗设置分别由 system_server 和 SystemUI 中的钩子处理。
@@ -425,9 +433,10 @@ private val NAV: List<SettingsItem> = listOf(
     SwitchItem("animation_duration_scale_enabled", R.string.ui_animation_scale, sliderKey = "animation_duration_scale", sliderMax = 20, sliderDefault = 15, sliderUnit = "", sliderUnitRes = R.string.ui_unit_multiplier, sliderDisplayScale = 0.05f, rootBacked = true),
     GroupTitleItem(R.string.ui_gesture_visual),
     SelectItem(com.rikumi.colorosmod.hooks.SplashScreenHooks.MODE, R.string.ui_app_splash_screen,
-        listOf(R.string.ui_splash_screen_default, R.string.ui_splash_screen_hide, R.string.ui_splash_screen_hide_icon)),
+        listOf(R.string.ui_splash_screen_default, R.string.ui_splash_screen_hide, R.string.ui_splash_screen_hide_icon),
+        masterManaged = true, masterEnabledValue = 1),
     SwitchItem(XposedInit.KEY_DISABLE_LANDSCAPE_APP_ROTATION, R.string.ui_disable_landscape_app_rotation),
-    SwitchItem(AppNavigationSettings.ENABLED, R.string.ui_app_immersive_navigation, masterManaged = false),
+    SwitchItem(AppNavigationSettings.ENABLED, R.string.ui_app_immersive_navigation),
     NavigationAppsItem(R.string.ui_navigation_apps),
     SwitchItem("gesture_bar_width_enabled", R.string.ui_gesture_bar_width, sliderKey = "gesture_bar_width_dp", sliderMax = 120, sliderDefault = 100, sliderUnit = "dp", sliderMin = 80),
     SwitchItem("gesture_bar_long_press_disable_enabled", R.string.ui_gesture_bar_animation, developerConfirmedSubtitle = R.string.ui_gesture_bar_animation_hint),
@@ -533,7 +542,7 @@ private val SYSTEM_FONTS: List<SettingsItem> = listOf(
     SelectItem("system_font_mono", R.string.ui_system_font_mono, listOf(R.string.ui_font_default, R.string.ui_font_maple, R.string.ui_font_jetbrains, R.string.ui_font_fira, R.string.ui_font_cascadia, R.string.ui_font_custom), defaultValue = -1, optionValues = listOf(-1, 0, 1, 2, 3, 4)),
     SelectItem("system_font_emoji", R.string.ui_system_font_emoji, listOf(R.string.ui_font_default, R.string.ui_font_emoji_apple, R.string.ui_font_emoji_joypixels, R.string.ui_font_emoji_twitter, R.string.ui_font_emoji_samsung, R.string.ui_font_emoji_noto_3d, R.string.ui_font_custom), defaultValue = com.rikumi.colorosmod.hooks.SystemFontHooks.DEFAULT_EMOJI, optionValues = listOf(0, 1, 2, 3, 4, 7, 8)),
     SwitchItem("system_font_disable_replacement", R.string.ui_system_font_disable_replacement, developerConfirmedSubtitle = R.string.ui_system_font_disable_replacement_hint),
-    SwitchItem("system_font_mount_enabled", R.string.ui_system_font_mount_enabled, masterManaged = false),
+    SwitchItem("system_font_mount_enabled", R.string.ui_system_font_mount_enabled),
     FontAppsItem(R.string.ui_system_font_mount_apps),
 )
 
@@ -571,7 +580,7 @@ private val CATEGORY_GROUPS: List<List<Category>> = listOf(
     ),
     listOf(
         Category("hidden_apps", R.string.ui_category_hidden, COUIIcons.Hide, HIDDEN),
-        Category(DISABLED_APPS_ID, R.string.ui_category_disabled, COUIIcons.Blocklist, emptyList()),
+        Category(DISABLED_APPS_ID, R.string.ui_category_disabled, COUIIcons.Blocklist, DISABLED_APPS),
         Category("float_window", R.string.ui_category_float, COUIIcons.Copy, FLOATWINDOW, hint = R.string.ui_float_zygote_hint),
         Category("navigation", R.string.ui_category_navigation, COUIIcons.Backup, NAV),
     ),
@@ -584,7 +593,7 @@ private val CATEGORY_GROUPS: List<List<Category>> = listOf(
 )
 private val CATEGORIES = CATEGORY_GROUPS.flatten()
 
-// "停用应用"分类 id: 该分类没有开关项, 子页面在路由里特判渲染为只读列表。
+// "停用应用"使用独立页面；开关模型仍参与首页的一键启用和关闭。
 private const val DISABLED_APPS_ID = "disabled_apps"
 private const val HIDDEN_NOTIFICATIONS_ID = "hidden_notifications"
 private const val HIDDEN_LAUNCHER_APPS_ID = "hidden_launcher_apps"
@@ -619,7 +628,7 @@ private val SettingsItem.availableOnDevice: Boolean
 
 private val List<SettingsItem>.masterItems: List<SettingsItem>
     get() = filter { it.availableOnDevice }.filter {
-        (it is SwitchItem && (it.masterManaged || it.key == AppNavigationSettings.ENABLED)) || it is FolderBlockItem
+        (it is SwitchItem && it.masterManaged) || it is FolderBlockItem
                 || (it is SelectItem && it.masterManaged)
     }
 
@@ -731,22 +740,16 @@ fun SettingsScreen(resumeRequest: Int = 0) {
             delay(MASTER_TOGGLE_ANIM_MS)
             // 动画结束后再真正写入设置; IO 线程执行, 避免阻塞 UI。
                 withContext(Dispatchers.IO) {
-                    val enableHomeControls = if (target && items.any { it is SwitchItem && it.key == HomeControlsTileSettings.KEY }) {
-                        val region = getProp("persist.sys.oplus.region")
-                        if (region != null) region.equals("CN", ignoreCase = true)
-                        else getProp("persist.sys.oplus.ota_ver_display")?.contains("CN01", ignoreCase = true) == true
-                    } else false
                     items.forEach { item ->
                     when (item) {
                         is SwitchItem -> {
-                            // 与 flyme-mod 一致：一键关闭包含按应用功能，一键开启不替用户启用它。
-                            if (target && (!item.masterEnableAllowed || item.key == AppNavigationSettings.ENABLED
-                                    || (item.key == HomeControlsTileSettings.KEY && !enableHomeControls))) return@forEach
+                            if (target && !item.masterEnableAllowed) return@forEach
                             if (item.rootBacked) {
                                 applySystemSetting(item.key, target, if (target) item.sliderDefault else 0)
                             } else {
                                 if (target) item.sliderKey?.let { sliderKey ->
                                     val default = when (item.key) {
+                                        "launcher_icon_font_size_enabled" -> 105
                                         FolderGridSettings.ROWS_ENABLED -> 4
                                         FolderGridSettings.COLUMNS_ENABLED -> FolderGridSettings.masterColumns(ctx)
                                         else -> item.sliderDefault

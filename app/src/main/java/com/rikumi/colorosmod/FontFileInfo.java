@@ -189,18 +189,23 @@ public final class FontFileInfo {
         return best;
     }
     public static int matchScore(Face face, int weight, boolean italic, String language) {
-        boolean hongKong = language.contains("HK");
-        boolean traditional = language.contains("Hant") || language.contains("TW") || hongKong;
+        java.util.Locale locale = java.util.Locale.forLanguageTag(language.split(",", -1)[0].trim().replace('_', '-'));
+        String lang = locale.getLanguage(), region = locale.getCountry(), script = locale.getScript();
+        boolean hongKong = (region.equals("HK") || region.equals("MO")) && !script.equals("Hans");
+        boolean traditional = !script.equals("Hans") && (script.equals("Hant") || region.equals("TW") || hongKong);
         String name = face.name.toLowerCase(java.util.Locale.ROOT);
         boolean hk = name.contains("hk") || name.contains(" hc") || name.endsWith("hc");
         boolean tw = name.contains("tc") || name.contains("tw");
         boolean hant = tw || hk || name.contains("hant");
         boolean hans = name.contains("sc") || name.contains("cn") || name.contains("hans");
-        boolean foreign = name.endsWith(" jp") || name.endsWith(" kr") || name.endsWith("japanese") || name.endsWith("korean");
-        int localePenalty = language.startsWith("zh")
+        boolean japanese = name.endsWith("jp") || name.endsWith("japanese");
+        boolean korean = name.endsWith("kr") || name.endsWith("korean");
+        int localePenalty = lang.equals("zh")
                 ? (traditional ? (hant ? 0 : hans ? 10000 : 1000) : (hans ? 0 : hant ? 10000 : 1000)) : 0;
+        if (lang.equals("ja")) localePenalty = japanese ? 0 : korean || hans || hant ? 10000 : 1000;
+        if (lang.equals("ko")) localePenalty = korean ? 0 : japanese || hans || hant ? 10000 : 1000;
         return Math.abs(face.weightAt(weight) - weight) + (face.italic == italic ? 0 : 2000)
-                + localePenalty + (foreign && language.startsWith("zh") ? 20000 : 0)
+                + localePenalty + ((japanese || korean) && lang.equals("zh") ? 20000 : 0)
                 + (traditional && hant && (hongKong ? !hk : !tw) ? 5000 : 0);
     }
     private FontFileInfo() {}

@@ -63,6 +63,7 @@ internal fun MonetBlackPreference(ctx: Context, onChanged: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     SettingsSwitchPreference(
         title = context.getString(R.string.ui_system_monet_oled_black),
+        developerConfirmedSubtitle = context.getString(R.string.ui_system_monet_oled_black_subtitle),
         enabled = !busy,
         checked = checked,
         onCheckedChange = { target ->

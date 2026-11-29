@@ -101,6 +101,7 @@ public final class BouncerBackgroundBrightnessHooks {
     }
 
     public static void refresh() {
+        LegacyBouncerBrightnessHooks.refresh();
         if (singleMix == null) return;
         new Handler(Looper.getMainLooper()).post(() -> {
             try {
@@ -113,6 +114,7 @@ public final class BouncerBackgroundBrightnessHooks {
     }
 
     public static void cleanup() {
+        LegacyBouncerBrightnessHooks.cleanup();
         restoring = true;
         for (View view : new ArrayList<>(views.keySet())) if (view != null) { update(view); view.invalidate(); }
         views.clear();

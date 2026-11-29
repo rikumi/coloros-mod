@@ -122,6 +122,7 @@ internal object NativeFontBridge {
             }
             selected[role] = fonts
         }
+        val languages = android.content.res.Resources.getSystem().configuration.locales.toLanguageTags()
         for (path in listOf("/system/etc/fonts.xml", "/system/etc/font_fallback.xml", "/system_ext/etc/fonts_base.xml",
                             "/product/etc/fonts_customization.xml")) {
             val source = File(path)
@@ -130,7 +131,7 @@ internal object NativeFontBridge {
             val config = if (path.startsWith("/product/")) selected.mapValues { (_, fonts) ->
                 fonts.map { FontOverlayXml.Source(if (it.path.startsWith("../../")) it.path else "../../system/fonts/${it.path}", it.faces) }
             } else selected
-            val remote = publish("nativecfg_", ".xml", FontOverlayXml.rewrite(original(context, path), config))
+            val remote = publish("nativecfg_", ".xml", FontOverlayXml.rewrite(original(context, path), config, languages))
             paths[path] = remote
             if (path.startsWith("/system_ext/") || path.startsWith("/product/")) paths["/system$path"] = remote
         }
