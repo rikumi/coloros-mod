@@ -1834,7 +1834,9 @@ public final class LauncherHooks {
     }
 
     private static RecentsBackdropOptions recentsBackdropOptions() {
-        return new RecentsBackdropOptions(readBool(RECENTS_STATIC_TINT, false),
+        boolean removeTint = readBool(RECENTS_STATIC_TINT, false);
+        if (readBool("recents_static_disable_blur_enabled", false)) return new RecentsBackdropOptions(removeTint, 0);
+        return new RecentsBackdropOptions(removeTint,
                 readBool(RECENTS_STATIC_CUSTOM, false)
                         ? Math.max(0, Math.min(100, readInt("recents_static_blur_strength_percent", 100)))
                         : 100);

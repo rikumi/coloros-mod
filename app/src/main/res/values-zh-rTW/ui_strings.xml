@@ -216,4 +216,5 @@
     <string name="ui_system_monet_oled_black">系統級 Monet 純黑配色</string>
     <string name="ui_system_monet_oled_black_subtitle">開啟後將無法更換系統主題色</string>
     <string name="ui_system_monet_oled_black_failed">修改失敗：%1$s</string>
+    <string name="ui_recents_static_disable_blur">關閉最近任務背景模糊</string>
 </resources>
