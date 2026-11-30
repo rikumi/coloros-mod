@@ -1214,36 +1214,14 @@ private fun regionLabel(name: String): String? {
 
 @Composable
 private fun LaunchAppsRows(ctx: Context) {
-    // root shell 启动会阻塞到命令结束(冷启动管理器可达秒级), 放到 IO 线程避免卡住 UI。
     val scope = rememberCoroutineScope()
     SettingsItemDivider()
     SettingsActionPairRow(
-        leftTitle = ctx.getString(R.string.ui_launch_kernelsu),
-        onLeftClick = { scope.launch(Dispatchers.IO) { launchApp(ctx, KERNELSU_LAUNCH) } },
-        rightTitle = ctx.getString(R.string.ui_launch_lsposed),
-        onRightClick = { scope.launch(Dispatchers.IO) { launchApp(ctx, lsposedLaunchCmd()) } },
+        leftTitle = ctx.getString(R.string.ui_open_root_manager),
+        onLeftClick = { scope.launch { ManagerLauncher.open(ctx, ManagerLauncher.Kind.ROOT) } },
+        rightTitle = ctx.getString(R.string.ui_open_xposed_manager),
+        onRightClick = { scope.launch { ManagerLauncher.open(ctx, ManagerLauncher.Kind.XPOSED) } },
     )
-}
-
-// KernelSU 管理器有正常的应用入口, 直接拉起其主界面。
-private const val KERNELSU_LAUNCH = "am start -n me.weishu.kernelsu/.ui.MainActivity"
-
-internal fun lsposedLaunchCmd(): String {
-    val action = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        "android.telephony.action.SECRET_CODE"
-    } else {
-        "android.provider.Telephony.SECRET_CODE"
-    }
-    return "am broadcast -a $action -d android_secret_code://5776733 android"
-}
-
-internal fun launchApp(ctx: Context, command: String) {
-    if (runRoot(command) == null) {
-        // Toast 需回主线程: 本函数在 IO 线程被调用。
-        Handler(ctx.mainLooper).post {
-            android.widget.Toast.makeText(ctx, ctx.getString(R.string.ui_root_denied), android.widget.Toast.LENGTH_SHORT).show()
-        }
-    }
 }
 
 private const val HOT_RELOAD_TIMEOUT_MS = 30_000L
