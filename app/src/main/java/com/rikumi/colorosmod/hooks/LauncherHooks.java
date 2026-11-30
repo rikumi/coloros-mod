@@ -1763,7 +1763,8 @@ public final class LauncherHooks {
                         protected void afterHookedMethod(MethodHookParam param) {
                             refreshRecentsGestureBlend(param.thisObject, "mLauncher");
                             Object launcher = sNeutralRecentsLauncher.get();
-                            if (launcher != null && !isLauncherInOverview(launcher, lpparam.classLoader)) {
+                            if (launcher != null && !sNeutralRecentsAppGesture
+                                    && !isLauncherInOverview(launcher, lpparam.classLoader)) {
                                 endNeutralRecentsWallpaper();
                             }
                         }
@@ -1778,6 +1779,13 @@ public final class LauncherHooks {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             refreshRecentsGestureBlend(param.thisObject, "mActivity");
+                            if (sNeutralRecentsAppGesture
+                                    && XposedHelpers.getObjectField(param.thisObject, "mActivity") == sNeutralRecentsLauncher.get()) {
+                                sNeutralRecentsAppGesture = false;
+                                if (!isLauncherInOverview(sNeutralRecentsLauncher.get(), lpparam.classLoader)) {
+                                    endNeutralRecentsWallpaper();
+                                }
+                            }
                         }
                     });
 
@@ -1831,6 +1839,10 @@ public final class LauncherHooks {
                         ? Math.max(0, Math.min(100, readInt("recents_static_blur_strength_percent", 100)))
                         : 100);
     }
+    private static boolean prepareRecentsBackdropAtEntry() {
+        return readBool(RECENTS_STATIC_STABILIZE, false) || recentsBackdropOptions().usesSystemWallpaper();
+    }
+
     private static final String RECENTS_WALLPAPER_CALLBACK =
             "com.android.launcher.wallpaper.WallpaperBlur$preprocessBlurredWallpaper$3";
     private static final java.util.Map<Object, NeutralRecentsRequest> sNeutralRecentsRequests =
@@ -1845,6 +1857,7 @@ public final class LauncherHooks {
             new java.lang.ref.WeakReference<>(null);
     private static Bitmap sNeutralRecentsBitmap;
     private static boolean sNeutralRecentsEntering;
+    private static boolean sNeutralRecentsAppGesture;
     private static boolean sNeutralRecentsSessionOpen;
     private static Bitmap sNeutralRecentsSessionBitmap;
     private static RecentsBackdropOptions sNeutralRecentsBitmapOptions;
@@ -1895,7 +1908,7 @@ public final class LauncherHooks {
                                         XposedHelpers.getObjectField(p.thisObject, "mActivity"), "state-end");
                                 sNeutralRecentsEntering = false;
                                 refreshNeutralRecentsWallpaper();
-                            } else {
+                            } else if (!sNeutralRecentsAppGesture) {
                                 endNeutralRecentsWallpaper();
                             }
                         }
@@ -1977,12 +1990,28 @@ public final class LauncherHooks {
             log("HOOK FAIL launcher neutral static recents wallpaper: " + Log.getStackTraceString(t));
         }
         try {
+            Class<?> task = XposedHelpers.findClass("com.android.systemui.shared.recents.model.Task", cl);
+            Class<?> tasks = java.lang.reflect.Array.newInstance(task, 0).getClass();
+            XposedHelpers.findAndHookDeclaredMethod("com.android.quickstep.views.OplusRecentsViewImpl", cl,
+                    "onGestureAnimationStart", tasks, "com.android.quickstep.RotationTouchHelper", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam p) {
+                            if (!recentsBackdropOptions().usesSystemWallpaper()) return;
+                            Object launcher = XposedHelpers.getObjectField(p.thisObject, "mActivity");
+                            beginNeutralRecentsWallpaper(launcher, "app-gesture");
+                            sNeutralRecentsAppGesture = sNeutralRecentsEntering && launcher == sNeutralRecentsLauncher.get();
+                        }
+                    });
+        } catch (Throwable t) {
+            log("HOOK FAIL launcher app gesture backdrop: " + t);
+        }
+        try {
             XposedHelpers.findAndHookDeclaredMethod(
                     "com.android.quickstep.touch.SwipeToRecentAnimationHelper", cl,
                     "doBackGroundAnim", boolean.class, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam p) {
-                            if (Boolean.TRUE.equals(p.args[0]) && readBool(RECENTS_STATIC_STABILIZE, false)) {
+                            if (Boolean.TRUE.equals(p.args[0]) && prepareRecentsBackdropAtEntry()) {
                                 beginNeutralRecentsWallpaper(
                                         XposedHelpers.getObjectField(p.thisObject, "mLauncher"), "gesture");
                             }
@@ -2000,7 +2029,7 @@ public final class LauncherHooks {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam p) {
                             Object overview = launcherOverviewState(cl);
-                            if (readBool(RECENTS_STATIC_STABILIZE, false)
+                            if (prepareRecentsBackdropAtEntry()
                                     && overview != null && p.args[0] == overview) {
                                 beginNeutralRecentsWallpaper(
                                         XposedHelpers.getObjectField(p.thisObject, "mActivity"), "animation-setup");
@@ -2020,7 +2049,7 @@ public final class LauncherHooks {
                         protected void beforeHookedMethod(MethodHookParam p) {
                             // Three-button app-to-overview builds a remote animation before
                             // the Launcher state transition callback can run.
-                            if (readBool(RECENTS_STATIC_STABILIZE, false)) {
+                            if (prepareRecentsBackdropAtEntry()) {
                                 beginNeutralRecentsWallpaper(p.args[0], "app-provider");
                             }
                         }
@@ -2116,6 +2145,7 @@ public final class LauncherHooks {
                 && view.getBackground() == sNeutralRecentsDrawable) {
             view.setBackground(sNeutralRecentsStock);
         }
+        sNeutralRecentsAppGesture = false;
         sNeutralRecentsBitmap = null;
         sNeutralRecentsBitmapOptions = null;
         sNeutralRecentsSessionOptions = null;
