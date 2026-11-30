@@ -165,7 +165,8 @@
     <string name="ui_hot_reload">"热重载"</string>
     <string name="ui_restart_scope">"重启作用域"</string>
     <string name="ui_restart_zygote">"重启 Zygote"</string>
-    <string name="ui_enable_lsposed">"请在 LSPosed 中启用模块"</string>
+    <string name="ui_xposed_connection_unavailable">无法确认 Xposed 模块状态</string>
+    <string name="ui_xposed_scope_unavailable">已连接 Xposed 框架，但无法读取作用域</string>
     <string name="ui_exported">"已导出"</string>
     <string name="ui_export_failed">"导出失败"</string>
     <string name="ui_no_apps_to_export">"暂无可导出的应用"</string>
