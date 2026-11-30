@@ -103,6 +103,9 @@
     <string name="ui_recents_switching">"Recent apps"</string>
     <string name="ui_power_save_locked">"Remove locked task limit in power saving"</string>
     <string name="ui_recents_transparent">"Remove Recents background overlay"</string>
+    <string name="ui_recents_static_remove_tint">Remove tint from the Recents wallpaper</string>
+    <string name="ui_recents_static_custom_blur">Customize Recents blur strength</string>
+    <string name="ui_recents_static_stabilize">Stabilize the Recents background transition</string>
     <string name="ui_recents_hide_not_running">"Hide non-running apps in Recents"</string>
     <string name="ui_recents_swipe_kill">"Kill on swipe-up dismissal"</string>
     <string name="ui_zygote_hint">"Restart Zygote to take effect."</string>
@@ -216,4 +219,5 @@
     <string name="ui_system_monet_oled_black">System-wide Monet pure black palette</string>
     <string name="ui_system_monet_oled_black_subtitle">The system theme color cannot be changed while enabled</string>
     <string name="ui_system_monet_oled_black_failed">Could not apply palette: %1$s</string>
+    <string name="ui_recents_static_disable_blur">Disable Recents background blur</string>
 </resources>
