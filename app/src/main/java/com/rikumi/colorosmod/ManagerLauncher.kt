@@ -5,32 +5,22 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
-import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 
-/** Discover normal launchers without root. Only the user-selected framework bridge can ask for su. */
+/** Open installed manager apps or the connected framework's parasitic manager. */
 internal object ManagerLauncher {
-    enum class Kind(val title: Int) {
-        ROOT(R.string.ui_open_root_manager),
-        XPOSED(R.string.ui_open_xposed_manager),
-    }
+    enum class Kind { ROOT, XPOSED }
 
-    private enum class Bridge { VECTOR, LSPOSED }
-    private data class Entry(
-        val id: String,
-        val title: String,
-        val packageName: String? = null,
-        val bridge: Bridge? = null,
-    )
+    private enum class Bridge(val managerPackage: String) {
+        VECTOR("org.matrix.vector.manager"),
+        LSPOSED("org.lsposed.manager"),
+    }
     private enum class Result { REQUESTED, NO_ENTRY, ROOT_DENIED, FAILED, TIMEOUT }
 
-    private val rootPackages = setOf(
+    private val rootPackages = listOf(
         "me.weishu.kernelsu",
         "com.rifsxd.ksunext",
         "com.sukisu.ultra",
@@ -38,87 +28,53 @@ internal object ManagerLauncher {
         "com.topjohnwu.magisk",
         "me.bmax.apatch",
     )
-    private const val VECTOR_PACKAGE = "org.matrix.vector.manager"
-    private const val LSPOSED_PACKAGE = "org.lsposed.manager"
-    private val xposedPackages = setOf(VECTOR_PACKAGE, LSPOSED_PACKAGE)
-
     private val launchInProgress = Mutex()
 
     suspend fun open(context: Context, kind: Kind) {
         if (!launchInProgress.tryLock()) return
         try {
-            chooseAndLaunch(context, kind)
+            openManager(context, kind)
         } finally {
             launchInProgress.unlock()
         }
     }
 
-    private suspend fun chooseAndLaunch(context: Context, kind: Kind) = withContext(Dispatchers.Main) {
-        val prefs = context.getSharedPreferences("manager_launcher", Context.MODE_PRIVATE)
-        val preferred = prefs.getString(kind.name, null)
-        val (apps, framework) = withContext(Dispatchers.IO) {
-            visibleLaunchers(context) to connectedFramework()
+    private suspend fun openManager(context: Context, kind: Kind) = withContext(Dispatchers.Main) {
+        val framework = if (kind == Kind.XPOSED) withContext(Dispatchers.IO) { connectedFramework() } else null
+        val packages = when {
+            kind == Kind.ROOT -> rootPackages
+            framework != null -> listOf(framework.managerPackage)
+            else -> Bridge.entries.map { it.managerPackage }
         }
-        val known = if (kind == Kind.ROOT) rootPackages else xposedPackages
-        val options = apps.filter { it.packageName?.let(known::contains) == true || it.id == preferred }.toMutableList()
-        if (kind == Kind.XPOSED) {
-            options += Entry("bridge:vector", context.getString(R.string.ui_manager_vector_bridge),
-                bridge = Bridge.VECTOR)
-            options += Entry("bridge:lsposed", context.getString(R.string.ui_manager_lsposed_bridge),
-                bridge = Bridge.LSPOSED)
-        }
-        val ordered = options.sortedByDescending {
-            when {
-                it.id == preferred -> 2
-                framework != null && it.id in (if (framework == Bridge.VECTOR)
-                    setOf(VECTOR_PACKAGE, "bridge:vector") else setOf(LSPOSED_PACKAGE, "bridge:lsposed")) -> 1
-                else -> 0
-            }
-        }
-        val other = context.getString(R.string.ui_manager_choose_app)
-        val selectedIndex = choose(context, kind.title, ordered.map { it.title } + other)
-            ?: return@withContext
-        val selected = if (selectedIndex < ordered.size) ordered[selectedIndex] else {
-            if (apps.isEmpty()) {
-                Toast.makeText(context, R.string.ui_manager_no_entry, Toast.LENGTH_SHORT).show()
-                return@withContext
-            }
-            val index = choose(context, R.string.ui_manager_choose_app, apps.map { it.title })
-                ?: return@withContext
-            apps[index]
-        }
-        val result = if (selected.bridge != null) {
-            withContext(Dispatchers.IO) { launchBridge(selected.bridge) }
+        val installedResult = launchInstalledManager(context, packages)
+        if (installedResult == Result.REQUESTED) return@withContext
+
+        val result = if (framework != null) {
+            withContext(Dispatchers.IO) { launchBridge(framework) }
         } else {
-            launchApp(context, checkNotNull(selected.packageName))
-        }
-        if (result == Result.REQUESTED) {
-            prefs.edit().putString(kind.name, selected.id).apply()
+            installedResult
         }
         val message = when (result) {
-            Result.REQUESTED -> if (selected.bridge == null) null else R.string.ui_manager_request_sent
+            Result.REQUESTED -> R.string.ui_manager_request_sent
             Result.NO_ENTRY -> R.string.ui_manager_no_entry
             Result.ROOT_DENIED -> R.string.ui_root_denied
-            Result.FAILED -> if (selected.bridge == null) R.string.ui_manager_launch_failed
+            Result.FAILED -> if (framework == null) R.string.ui_manager_launch_failed
                 else R.string.ui_manager_bridge_failed
             Result.TIMEOUT -> R.string.ui_manager_launch_timeout
         }
-        message?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
     }
 
-    private fun visibleLaunchers(context: Context): List<Entry> {
-        // AndroidManifest already declares visibility for MAIN/LAUNCHER.
-        val pm = context.packageManager
-        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return pm.queryIntentActivities(launcher, 0)
-            .mapNotNull { activity ->
-                val info = activity.activityInfo ?: return@mapNotNull null
-                val pkg = info.packageName
-                if (!info.exported || !info.enabled || !info.applicationInfo.enabled || pkg == context.packageName) return@mapNotNull null
-                Entry(pkg, "${activity.loadLabel(pm)} · $pkg", packageName = pkg)
+    private fun launchInstalledManager(context: Context, packages: List<String>): Result {
+        var result = Result.NO_ENTRY
+        for (pkg in packages) {
+            when (launchApp(context, pkg)) {
+                Result.REQUESTED -> return Result.REQUESTED
+                Result.FAILED -> result = Result.FAILED
+                else -> continue
             }
-            .distinctBy { it.id }
-            .sortedBy { it.title.lowercase(Locale.ROOT) }
+        }
+        return result
     }
 
     private fun connectedFramework(): Bridge? = MainActivity.xposedServices.mapNotNull { service ->
@@ -130,30 +86,6 @@ internal object ManagerLauncher {
             else -> null
         }
     }.distinct().singleOrNull()
-
-    private suspend fun choose(context: Context, title: Int, entries: List<String>): Int? =
-        suspendCancellableCoroutine { continuation ->
-            val dialog = AlertDialog.Builder(context)
-                .setTitle(title)
-                .setItems(entries.toTypedArray()) { _, index ->
-                    if (continuation.isActive) continuation.resume(index)
-                }
-                .setNegativeButton(R.string.ui_cancel, null)
-                .setOnDismissListener {
-                    if (continuation.isActive) continuation.resume(null)
-                }
-                .create()
-            continuation.invokeOnCancellation {
-                android.os.Handler(context.mainLooper).post { dialog.dismiss() }
-            }
-            if (continuation.isActive) {
-                try {
-                    dialog.show()
-                } catch (_: android.view.WindowManager.BadTokenException) {
-                    if (continuation.isActive) continuation.resume(null)
-                }
-            }
-        }
 
     private fun launchApp(context: Context, pkg: String): Result {
         val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return Result.NO_ENTRY
@@ -168,7 +100,7 @@ internal object ManagerLauncher {
     }
 
     private fun launchBridge(bridge: Bridge): Result {
-        // These are fixed upstream entry points, not shell strings constructed from a user/app choice.
+        // Only fall back to the fixed entry point of the connected framework.
         val command = when (bridge) {
             Bridge.VECTOR -> {
                 // Don't send the Intent to an unmodified Shell when official Vector isn't installed.
