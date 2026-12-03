@@ -3,4 +3,5 @@
     <string name="ui_about_device_hide_marketing">關於本機精簡並隱藏行銷用語</string>
     <string name="ui_about_device_wired_power">有線 %1$s</string>
     <string name="ui_about_device_wireless_power">無線 %1$s</string>
+    <string name="ui_about_device_screen_inches">%1$s 英寸</string>
 </resources>

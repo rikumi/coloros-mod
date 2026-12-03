@@ -3,4 +3,5 @@
     <string name="ui_about_device_hide_marketing">Simplify About device and hide marketing language</string>
     <string name="ui_about_device_wired_power">Wired %1$s</string>
     <string name="ui_about_device_wireless_power">Wireless %1$s</string>
+    <string name="ui_about_device_screen_inches">%1$s in</string>
 </resources>
