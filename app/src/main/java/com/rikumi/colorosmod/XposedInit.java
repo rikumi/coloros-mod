@@ -84,9 +84,6 @@ public class XposedInit extends XposedModule {
     public static final String KEY_NOTIFICATION_SUBTITLE_ENABLED = "notification_subtitle_enabled";
     public static final String KEY_NOTIFICATION_PADDING_ENABLED = "notification_padding_enabled";
     public static final String KEY_NOTIFICATION_ROUND_CLEAR_ALL_ENABLED = "notification_round_clear_all_enabled";
-    public static final String KEY_NOTIFICATION_LAYOUT_STYLE =
-            "notification_layout_style";
-    public static final int NOTIFICATION_LAYOUT_STYLE_DEFAULT = 2;
 
     public static final String KEY_NOTIFICATION_SWIPE_TO_DISMISS_ENABLED =
             "notification_swipe_to_dismiss_enabled";
@@ -548,7 +545,6 @@ public class XposedInit extends XposedModule {
             com.rikumi.colorosmod.hooks.FingerprintRingHooks.refresh();
             GestureHooks.onGestureTouchSettingsChanged();
             com.rikumi.colorosmod.hooks.AppNavigationHooks.onSettingsChanged();
-            com.rikumi.colorosmod.hooks.LegacyNotificationLayoutHooks.onSettingsSnapshotPublished();
             QsHooks.onCornerRadiusSettingsChanged();
             QsHooks.onBackgroundSettingsChanged();
             com.rikumi.colorosmod.hooks.SliderActiveCornersHooks.refresh();
@@ -777,7 +773,6 @@ public class XposedInit extends XposedModule {
             com.rikumi.colorosmod.hooks.NotificationBackgroundBrightnessHooks.cleanupForHotReload();
             com.rikumi.colorosmod.hooks.RoundNotificationClearAllHooks.cleanupForHotReload();
             com.rikumi.colorosmod.hooks.BouncerBackgroundBrightnessHooks.cleanup();
-            com.rikumi.colorosmod.hooks.LegacyNotificationLayoutHooks.cleanupForHotReload();
             try { AncTileHooks.cleanupForHotReload(); }
             catch (Throwable t) { log("anc hot reload cleanup failed: " + t); }
             try { StatusBarLyricHooks.cleanupForHotReload(); }
@@ -1371,18 +1366,12 @@ public class XposedInit extends XposedModule {
 
     // 跨进程读取 int 设置(如滑条值), 通道与 readBool 相同; Provider 里不存在的键回落到 def。
     public static int readInt(String key, int def) {
-        // 0 selects the native layout; the feature's default is the relaxed layout (2).
-        if (KEY_NOTIFICATION_LAYOUT_STYLE.equals(key) && android.os.Build.VERSION.SDK_INT < 36)
-            return 0;
         Object v = settingsValue(key);
         if (v instanceof Number) return ((Number) v).intValue();
         return def;
     }
 
     public static int readIntCached(String key, int def) {
-        // 0 selects the native layout; the feature's default is the relaxed layout (2).
-        if (KEY_NOTIFICATION_LAYOUT_STYLE.equals(key) && android.os.Build.VERSION.SDK_INT < 36)
-            return 0;
         Integer snapshot = sSnapshot.get(key);
         if (snapshot != null) return snapshot;
         Object[] cached = sCache.get(key);

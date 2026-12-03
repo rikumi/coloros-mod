@@ -29,7 +29,6 @@ public final class SystemUiHooks {
 
         NotificationHooks.hookNotificationPadding(lpparam, density);
         NotificationAppNameHooks.hook(lpparam);
-        LegacyNotificationLayoutHooks.hook(lpparam);
 
         // 通知左滑直接清除: 始终注入, 运行时按 KEY_NOTIFICATION_SWIPE_TO_DISMISS_ENABLED 门控。
         NotificationHooks.hookNotificationSwipeToDismiss(lpparam);

@@ -362,9 +362,6 @@ private val NOTIF: List<SettingsItem> = listOf(
     SwitchItem("notification_real_app_name_enabled", R.string.ui_notification_real_app_name),
     SwitchItem("notification_center_monochrome_icons_enabled", R.string.ui_notification_center_monochrome_icons,
         masterEnableAllowed = false),
-    SelectItem(XposedInit.KEY_NOTIFICATION_LAYOUT_STYLE, R.string.ui_notification_layout,
-        listOf(R.string.ui_notification_layout_default, R.string.ui_notification_layout_legacy, R.string.ui_notification_layout_relaxed),
-        defaultValue = XposedInit.NOTIFICATION_LAYOUT_STYLE_DEFAULT, masterManaged = true, masterEnabledValue = 2),
     GroupTitleItem(R.string.ui_statusbar_settings),
     SwitchItem("statusbar_monochrome_notification_icons_enabled", R.string.ui_statusbar_monochrome_notification_icons),
     SwitchItem("merge_dual_sim_signal", R.string.ui_merge_dual_sim),
@@ -614,7 +611,6 @@ private val List<SettingsItem>.switches: List<SwitchItem> get() = filterIsInstan
 // 分类/全局顶部“一键启用”所管理的项目；目录屏蔽项也属于可启用功能。
 private val SettingsItem.availableOnDevice: Boolean
     get() = when {
-        this is SelectItem && key == XposedInit.KEY_NOTIFICATION_LAYOUT_STYLE -> Build.VERSION.SDK_INT >= 36
         this is SwitchItem && key == XposedInit.KEY_STACKED_SIGNAL_WIFI_RIGHT -> Build.VERSION.SDK_INT >= 37
         this !is SwitchItem -> true
         key == "qs_bg_brightness_enabled" || key == "qs_bg_opacity_enabled" -> Build.VERSION.SDK_INT >= 37
