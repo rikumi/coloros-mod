@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_open_root_manager">Open Root Manager</string>
+    <string name="ui_open_xposed_manager">Open Xposed Manager</string>
+    <string name="ui_manager_no_entry">No launchable manager entry was found</string>
+    <string name="ui_manager_launch_failed">Android blocked the manager from opening</string>
+    <string name="ui_manager_bridge_failed">Could not open the manager. Try the framework notification or its module action in the root manager</string>
+    <string name="ui_manager_launch_timeout">The manager launch request timed out</string>
+    <string name="ui_manager_request_sent">Launch requested. If the manager does not open, use the framework notification or module action</string>
+</resources>
