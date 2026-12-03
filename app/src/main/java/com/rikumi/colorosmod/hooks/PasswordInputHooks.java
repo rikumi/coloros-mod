@@ -216,6 +216,12 @@ public final class PasswordInputHooks {
             return;
         }
         sKeyboardClass = kbCls; // 供 invokeExact 在父类上查找声明的方法。
+        if (android.os.Build.VERSION.SDK_INT <= 35) {
+            hookLegacySlideTouch(kbCls);
+            hookSlideDrawCell(kbCls);
+            hookSlideReset(kbCls);
+            return;
+        }
         hookSlideAction(kbCls, "handleActionDown", 0);
         hookSlideAction(kbCls, "handleActionMove", 1);
         hookSlideAction(kbCls, "handleActionUp", 2);
@@ -282,9 +288,98 @@ public final class PasswordInputHooks {
         long pointers;
         boolean shrinkTriggered;
         ValueAnimator animator;
+        final java.util.Map<Integer, Object> cells = new java.util.HashMap<>();
+    }
+
+    private static void hookLegacySlideTouch(Class<?> type) {
+        try {
+            XposedHelpers.findAndHookDeclaredMethod(type, "onTouchEvent", MotionEvent.class, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    Object keyboard = p.thisObject;
+                    if (!(keyboard instanceof View view)) return;
+                    SlideState state = slideState(keyboard);
+                    if (!view.isEnabled() || !readBool(KEY_KEYGUARD_SLIDE_INPUT_ENABLED, false)
+                            || isTouchExplorationEnabled(keyboard)) {
+                        resetLegacySlide(keyboard, state);
+                        return;
+                    }
+                    MotionEvent event = (MotionEvent) p.args[0];
+                    int action = event.getActionMasked();
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        resetLegacySlide(keyboard, state);
+                        Object hit = findSlideHitCell(keyboard, event.getX(), event.getY());
+                        Object nativeHit = hit;
+                        try { nativeHit = XposedHelpers.callMethod(keyboard, "checkForNewHit", event.getX(), event.getY()); }
+                        catch (NoSuchMethodError absent) { }
+                        if (isSideKeyCell(nativeHit) || (hit == null && nativeHit == null)) return;
+                        int id = event.getPointerId(0);
+                        slidePointerDown(keyboard, id);
+                        legacySlideCell(keyboard, state, id, hit);
+                    } else {
+                        if (state.pointers == 0) return;
+                        if (action == MotionEvent.ACTION_MOVE) {
+                            for (int i = 0; i < event.getPointerCount(); i++) {
+                                int id = event.getPointerId(i);
+                                if ((state.pointers & (1L << id)) != 0)
+                                    legacySlideCell(keyboard, state, id,
+                                            findSlideHitCell(keyboard, event.getX(i), event.getY(i)));
+                            }
+                        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                            int i = event.getActionIndex(), id = event.getPointerId(i);
+                            slidePointerDown(keyboard, id);
+                            legacySlideCell(keyboard, state, id,
+                                    findSlideHitCell(keyboard, event.getX(i), event.getY(i)));
+                        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+                            int id = event.getPointerId(event.getActionIndex());
+                            cancelPressCell(keyboard, state.cells.remove(id));
+                            slidePointerUp(keyboard, id);
+                            if (action == MotionEvent.ACTION_UP) resetLegacySlide(keyboard, state);
+                        } else if (action == MotionEvent.ACTION_CANCEL) resetLegacySlide(keyboard, state);
+                    }
+                    invalidate(keyboard);
+                    p.setResult(true);
+                }
+            });
+        } catch (Throwable error) { log("HOOK FAIL legacy slide input: " + error); }
+    }
+
+    private static void legacySlideCell(Object keyboard, SlideState state, int id, Object hit) {
+        Object previous = state.cells.get(id);
+        if (previous == hit) return;
+        if (previous != null) {
+            slideStartShrink(keyboard);
+            cancelPressCell(keyboard, previous);
+            state.cells.remove(id);
+        }
+        if (hit == null) return;
+        state.cells.put(id, hit);
+        try {
+            float x = ((Number) XposedHelpers.callMethod(keyboard, "getCenterXForColumn",
+                    XposedHelpers.getIntField(hit, "column"))).floatValue();
+            float y = ((Number) XposedHelpers.callMethod(keyboard, "getCenterYForRow",
+                    XposedHelpers.getIntField(hit, "row"))).floatValue();
+            // 15 inlines both its press animation and vendor haptic in this method.
+            XposedHelpers.callMethod(keyboard, "handleActionDown", x, y, id);
+        } catch (NoSuchMethodError missing) {
+            showPressCell(keyboard, hit);
+            slideVibrate(keyboard);
+        }
+        // Resolve through the hierarchy; older COUI builds need not declare it on this exact class.
+        try { XposedHelpers.callMethod(keyboard, "callback", slideTouchIndex(hit)); }
+        catch (Throwable error) { log("legacy slide input callback failed: " + error); }
+    }
+
+    private static void resetLegacySlide(Object keyboard, SlideState state) {
+        for (Object cell : state.cells.values()) cancelPressCell(keyboard, cell);
+        state.cells.clear();
+        slideResetPointers(keyboard);
     }
 
     private static void hookSlideDrawCell(Class<?> kbCls) {
+        if (android.os.Build.VERSION.SDK_INT <= 35) {
+            hookLegacySlideDraw(kbCls);
+            return;
+        }
         try {
             XposedHelpers.findAndHookMethod(kbCls, "drawCell",
                     Canvas.class, int.class, int.class,
@@ -303,6 +398,50 @@ public final class PasswordInputHooks {
         } catch (Throwable t) {
             log("HOOK FAIL COUINumericKeyboard#drawCell :: " + Log.getStackTraceString(t));
         }
+    }
+
+    private static void hookLegacySlideDraw(Class<?> type) {
+        XposedHelpers.findAndHookDeclaredMethod(type, "onDraw", Canvas.class, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (!readBool(KEY_KEYGUARD_SLIDE_INPUT_ENABLED, false)) return;
+                float progress = slideProgress(p.thisObject);
+                if (progress <= 0) return;
+                java.util.List<Object[]> saved = new java.util.ArrayList<>();
+                p.setObjectExtra("legacy_slide_alpha", saved);
+                Object[][] cells = (Object[][]) XposedHelpers.getObjectField(p.thisObject, "sCells");
+                for (Object[] row : cells) for (Object cell : row) {
+                    if (cell == null || !isSlideNumberCell(cell)) continue;
+                    float alpha = XposedHelpers.getFloatField(cell, "cellNumberAlpha");
+                    saved.add(new Object[] { cell, alpha });
+                    XposedHelpers.setFloatField(cell, "cellNumberAlpha", alpha * (1 - progress));
+                }
+            }
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                Object saved = p.getObjectExtra("legacy_slide_alpha");
+                if (saved instanceof java.util.List<?> entries) for (Object value : entries) {
+                    Object[] pair = (Object[]) value;
+                    XposedHelpers.setFloatField(pair[0], "cellNumberAlpha", (Float) pair[1]);
+                }
+            }
+        });
+        XposedHelpers.findAndHookDeclaredMethod(type, "drawBackground", Canvas.class, float.class, float.class,
+                int.class, int.class, int.class, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (!readBool(KEY_KEYGUARD_SLIDE_INPUT_ENABLED, false)) return;
+                float progress = slideProgress(p.thisObject);
+                if (progress <= 0) return;
+                Object hit = XposedHelpers.callMethod(p.thisObject, "checkForNewHit", p.args[1], p.args[2]);
+                if (hit == null || !isSlideNumberCell(hit)) return;
+                Canvas canvas = (Canvas) p.args[0];
+                p.setObjectExtra("legacy_slide_canvas", canvas.save());
+                float scale = 1 + (SLIDE_HIT_RADIUS_RATIO - 1) * progress;
+                canvas.scale(scale, scale, (Float) p.args[1], (Float) p.args[2]);
+            }
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                Object save = p.getObjectExtra("legacy_slide_canvas");
+                if (save instanceof Integer count) ((Canvas) p.args[0]).restoreToCount(count);
+            }
+        });
     }
 
     private static void swapSlideShrink(XC_MethodHook.MethodHookParam param, boolean apply) {
@@ -532,14 +671,15 @@ public final class PasswordInputHooks {
     private static Object findSlideHitCell(Object kb, float x, float y) {
         try {
             Object[][] sCells = (Object[][]) XposedHelpers.getObjectField(kb, "sCells");
-            float cellW = XposedHelpers.getIntField(kb, "mCellWidth");
-            float cellH = XposedHelpers.getIntField(kb, "mCellHeight");
-            float hSp = XposedHelpers.getIntField(kb, "mHorizontalSpacing");
-            float vSp = XposedHelpers.getIntField(kb, "mVerticalSpacing");
+            float cellW = ((Number) XposedHelpers.getObjectField(kb, "mCellWidth")).floatValue();
+            float cellH = ((Number) XposedHelpers.getObjectField(kb, "mCellHeight")).floatValue();
+            float hSp = optionalKeyboardDimension(kb, "mHorizontalSpacing", 0);
+            float vSp = optionalKeyboardDimension(kb, "mVerticalSpacing", 0);
             float pl = ((android.view.View) kb).getPaddingLeft();
             float pt = ((android.view.View) kb).getPaddingTop();
 
-            float rr = XposedHelpers.getIntField(kb, "mNumberBackgroundRadius") * SLIDE_HIT_RADIUS_RATIO;
+            float rr = optionalKeyboardDimension(kb, "mNumberBackgroundRadius", Math.min(cellW, cellH) / 2f)
+                    * SLIDE_HIT_RADIUS_RATIO;
 
             float best = rr * rr;
             Object bestCell = null;
@@ -565,6 +705,11 @@ public final class PasswordInputHooks {
             log("slide_input findSlideHitCell error: " + t);
             return null;
         }
+    }
+
+    private static float optionalKeyboardDimension(Object keyboard, String name, float fallback) {
+        try { return ((Number) XposedHelpers.getObjectField(keyboard, name)).floatValue(); }
+        catch (NoSuchFieldError missing) { return fallback; }
     }
 
     private static boolean isSlideNumberCell(Object cell) {
@@ -636,7 +781,7 @@ public final class PasswordInputHooks {
 
     private static void showPressCell(Object kb, Object cell) {
         try {
-            int style = XposedHelpers.getIntField(kb, "mPressEffectStyle");
+            int style = (int) optionalKeyboardDimension(kb, "mPressEffectStyle", 0);
             if (style == 0) {
                 invokeExact(kb, "initShowAnimator", new Class<?>[]{cell.getClass()}, cell);
             } else if (style == 1) {
@@ -651,7 +796,7 @@ public final class PasswordInputHooks {
     private static void cancelPressCell(Object kb, Object cell) {
         if (cell == null) return;
         try {
-            int style = XposedHelpers.getIntField(kb, "mPressEffectStyle");
+            int style = (int) optionalKeyboardDimension(kb, "mPressEffectStyle", 0);
             if (style == 0) {
                 invokeExact(kb, "initFadeAnimator", new Class<?>[]{cell.getClass()}, cell);
             } else if (style == 1) {
@@ -675,6 +820,13 @@ public final class PasswordInputHooks {
     }
 
     private static void slideVibrate(Object kb) {
+        if (android.os.Build.VERSION.SDK_INT <= 35 && kb instanceof View view) {
+            // These keys are handled by the module rather than the native down
+            // handler. Use the public keyboard effect, which observes the View
+            // and system haptic settings without relying on private COUI APIs.
+            if (view.isEnabled()) view.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+            return;
+        }
         try {
             if (XposedHelpers.getBooleanField(kb, "mEnableHapticFeedback")) {
                 invokeExact(kb, "setTouchFeedback", new Class<?>[0]);

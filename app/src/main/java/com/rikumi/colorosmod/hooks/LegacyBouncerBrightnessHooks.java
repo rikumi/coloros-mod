@@ -16,6 +16,8 @@ final class LegacyBouncerBrightnessHooks {
     private static final Set<Object> CONTROLLERS = Collections.newSetFromMap(new WeakHashMap<>());
     private static boolean restoring;
     private static final Runnable UPDATE = () -> {
+        LegacyBouncerRenderHooks.refresh();
+        if (LegacyBouncerRenderHooks.installed()) return;
         for (Object controller : new ArrayList<>(CONTROLLERS)) {
             if (!restoring && !isBouncer(controller)) continue;
             try { XposedHelpers.callMethod(controller, "updateBehindMixConfig"); }
@@ -24,6 +26,7 @@ final class LegacyBouncerBrightnessHooks {
     };
 
     static boolean hook(XC_LoadPackage.LoadPackageParam pkg) {
+        boolean renderer = LegacyBouncerRenderHooks.hook(pkg);
         try {
             Class<?> type = XposedHelpers.findClass(
                     "com.oplus.systemui.statusbar.phone.ScrimControllerExImp", pkg.classLoader);
@@ -31,6 +34,7 @@ final class LegacyBouncerBrightnessHooks {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     if (p.hasThrowable()) return;
                     CONTROLLERS.add(p.thisObject);
+                    if (renderer) return;
                     if (restoring || !readBoolCached(KEY_KEYGUARD_BOUNCER_BRIGHTNESS_ENABLED, false)
                             || !isBouncer(p.thisObject)) return;
                     try { p.setResult(adjust(p.getResult())); }
@@ -53,11 +57,11 @@ final class LegacyBouncerBrightnessHooks {
             return true;
         } catch (Throwable error) {
             log("HOOK FAIL legacy bouncer brightness: " + error);
-            return false;
+            return renderer;
         }
     }
 
-    private static Object adjust(Object config) {
+    static Object adjust(Object config) {
         if (config == null) return null;
         Object mix = XposedHelpers.callMethod(config, "getMixColor");
         if (mix == null || XposedHelpers.getIntField(mix, "mode") != 5) return config;
@@ -83,7 +87,8 @@ final class LegacyBouncerBrightnessHooks {
         try {
             Object controller = XposedHelpers.callMethod(extension, "getScrimController");
             Object state = XposedHelpers.callMethod(controller, "getState");
-            return state instanceof Enum<?> value && value.name().equals("BOUNCER");
+            return state instanceof Enum<?> value && (value.name().equals("BOUNCER")
+                    || value.name().equals("BOUNCER_SCRIMMED"));
         } catch (Throwable ignored) { return false; }
     }
 
@@ -91,6 +96,7 @@ final class LegacyBouncerBrightnessHooks {
     static void cleanup() {
         MAIN.removeCallbacks(UPDATE);
         restoring = true;
+        LegacyBouncerRenderHooks.cleanup();
         UPDATE.run();
         CONTROLLERS.clear();
     }

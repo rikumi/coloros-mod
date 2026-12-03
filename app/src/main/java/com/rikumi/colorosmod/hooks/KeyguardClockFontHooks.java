@@ -46,8 +46,13 @@ public final class KeyguardClockFontHooks {
         boolean centered;
         Original(TextView view, View owner) {
             host = new WeakReference<>(owner);
-            symbol = view == XposedHelpers.getObjectField(owner,
-                    PLUGIN_TIME.equals(owner.getClass().getName()) ? "timeSymbolTextView" : "mClockSymbol");
+            Object symbolView;
+            if (PLUGIN_TIME.equals(owner.getClass().getName())) {
+                // ColorOS 15 obfuscates the backing field but retains this getter.
+                try { symbolView = XposedHelpers.callMethod(owner, "getTimeSymbolTextView"); }
+                catch (NoSuchMethodError absent) { symbolView = XposedHelpers.getObjectField(owner, "timeSymbolTextView"); }
+            } else symbolView = XposedHelpers.getObjectField(owner, "mClockSymbol");
+            symbol = view == symbolView;
             font = view.getTypeface(); spacing = view.getLetterSpacing(); features = view.getFontFeatureSettings();
         }
     }
@@ -166,9 +171,12 @@ public final class KeyguardClockFontHooks {
 
             Object config = XposedHelpers.callMethod(configRecord, "getKeyguardStyleConfig");
             Object clock = XposedHelpers.callMethod(configRecord, "getClockStyleConfig");
-            return config != null && clock != null
-                    && "com.oplus.keyguard.clock.base".equals(XposedHelpers.callMethod(config, "getPkg"))
-                    && ((Integer) XposedHelpers.callMethod(clock, "getClockStyle")) == 0;
+            if (config == null || clock == null
+                    || !"com.oplus.keyguard.clock.base".equals(XposedHelpers.callMethod(config, "getPkg"))) return false;
+            int style = (Integer) XposedHelpers.callMethod(clock, "getClockStyle");
+            // ColorOS 15's base package supplies all seven native clock layouts;
+            // the ROM itself selects style 1/2 as defaults on some devices.
+            return style == 0 || (android.os.Build.VERSION.SDK_INT <= 35 && style >= 1 && style <= 6);
         }
         // ColorOS 17 reports key_user_apply_default_theme=false even while its own clock is
         // in use, so that setting no longer identifies the default clock. SingleClockView is
