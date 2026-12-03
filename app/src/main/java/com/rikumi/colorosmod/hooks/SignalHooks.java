@@ -528,7 +528,7 @@ public final class SignalHooks {
 
     private static void alignNetworkLabel(Mobile mobile) {
         if (mobile.label == null || mobile.label.getVisibility() != View.VISIBLE || mobile.label.getLayout() == null) return;
-        float gap = 2 * density(mobile.root);
+        float gap = 4 * density(mobile.root);
         int[] location = new int[2]; mobile.label.getLocationInWindow(location);
         float textRight = location[0] + mobile.label.getPaddingLeft() + mobile.label.getLayout().getLineRight(0);
         // 以上下两排信号的整体左缘为基准，并应用上网卡位置补偿。

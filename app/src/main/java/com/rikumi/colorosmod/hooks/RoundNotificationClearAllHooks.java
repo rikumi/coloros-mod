@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
+import com.rikumi.colorosmod.xposed.XposedBridge;
 import com.rikumi.colorosmod.xposed.XC_LoadPackage;
 import com.rikumi.colorosmod.xposed.XC_MethodHook;
 import com.rikumi.colorosmod.xposed.XposedHelpers;
@@ -28,9 +29,8 @@ public final class RoundNotificationClearAllHooks {
                     apply(p.thisObject);
                 }
             };
-            // Native resource/orientation updates recreate or resize the layout parameters.
-            XposedHelpers.findAndHookMethod(controller, "updateLayoutParams", String.class, update);
-            // Also discover an existing controller when loading into a running SystemUI.
+            // ColorOS 17 builds use either (String) or (String, boolean), plus a margin overload.
+            XposedBridge.hookAllMethods(controller, "updateLayoutParams", update);
             XposedHelpers.findAndHookMethod(controller, "updateVisibility", boolean.class, update);
         } catch (Throwable error) { log("round notification clear button hook failed: " + error); }
     }

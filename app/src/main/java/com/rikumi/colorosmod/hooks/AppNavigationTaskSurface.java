@@ -4,6 +4,7 @@ import android.app.ActivityManager;
 import android.content.res.Configuration;
 import android.content.pm.ActivityInfo;
 import android.content.ComponentName;
+import android.os.Build;
 import android.view.WindowManager;
 import android.graphics.Rect;
 import android.util.SparseArray;
@@ -45,13 +46,30 @@ final class AppNavigationTaskSurface {
         getBounds = window.getMethod("getBounds"); getMode = window.getMethod("getWindowingMode");
         copySurface = SurfaceControl.class.getConstructor(SurfaceControl.class, String.class);
         sameSurface = SurfaceControl.class.getMethod("isSameSurface", SurfaceControl.class);
-        Class<?> manager = loader.loadClass("android.view.OplusWindowManager");
-        windowManager = manager.getMethod("getInstance").invoke(null);
-        visibleWindows = manager.getMethod("getVisibleWindowInfo", int.class);
-        Class<?> windowInfo = loader.loadClass("com.oplus.app.OplusWindowInfo");
-        windowTask = windowInfo.getField("taskId"); windowComponent = windowInfo.getField("componentName");
-        windowSurface = windowInfo.getField("mSurfaceControl"); windowMode = windowInfo.getField("windowingMode");
-        windowAttributes = windowInfo.getField("windowAttributes");
+        Object managerInstance = null;
+        Method visibleWindowsMethod = null;
+        Field taskField = null, componentField = null, surfaceField = null, modeField = null, attrsField = null;
+        // Android 17 samples the task edge directly. The vendor layer still exposes
+        // the old listener API, but a valid window anchor alone does not supply a color.
+        if (Build.VERSION.SDK_INT < 37) {
+            Class<?> manager = loader.loadClass("android.view.OplusWindowManager");
+            Class<?> windowInfo = loader.loadClass("com.oplus.app.OplusWindowInfo");
+            taskField = windowInfo.getField("taskId");
+            componentField = windowInfo.getField("componentName");
+            surfaceField = windowInfo.getField("mSurfaceControl");
+            modeField = windowInfo.getField("windowingMode");
+            attrsField = windowInfo.getField("windowAttributes");
+            Method query = manager.getMethod("getVisibleWindowInfo", int.class);
+            managerInstance = manager.getMethod("getInstance").invoke(null);
+            visibleWindowsMethod = query;
+        }
+        windowManager = managerInstance;
+        visibleWindows = visibleWindowsMethod;
+        windowTask = taskField;
+        windowComponent = componentField;
+        windowSurface = surfaceField;
+        windowMode = modeField;
+        windowAttributes = attrsField;
         shell.getDeclaredMethod("registerOrganizer");
         shell.getDeclaredMethod("onTaskAppeared", ActivityManager.RunningTaskInfo.class, SurfaceControl.class);
         shell.getDeclaredMethod("onTaskInfoChanged", ActivityManager.RunningTaskInfo.class);
@@ -115,7 +133,8 @@ final class AppNavigationTaskSurface {
             Object appeared = ((SparseArray<?>) tasks.get(owner)).get(foreground.taskId);
             if (appeared == null) return null;
             ActivityManager.RunningTaskInfo info = (ActivityManager.RunningTaskInfo) taskInfo.invoke(appeared);
-            if (!visible.getBoolean(info) || displayId.getInt(info) != display
+            if (!visible.getBoolean(info) || !focused.getBoolean(info) || isOverviewHost(info)
+                    || displayId.getInt(info) != display
                     || !foreground.topActivity.equals(info.topActivity)) return null;
             Object window = windowConfiguration.get(configuration.get(info));
             // A floating/split task cannot own the display-wide navigation strip.
@@ -131,26 +150,10 @@ final class AppNavigationTaskSurface {
         // Do not make a Binder call while holding ShellTaskOrganizer's lock.
         SurfaceControl anchor = null;
         try {
-            Object result = visibleWindows.invoke(windowManager, display);
-            if (!(result instanceof java.util.List<?>)) return null;
-            java.util.List<?> windows = (java.util.List<?>) result;
-            try {
-                for (Object window : windows) {
-                    if (windowTask.getInt(window) != foreground.taskId || windowMode.getInt(window) != 1
-                            || !foreground.topActivity.equals((ComponentName) windowComponent.get(window))) continue;
-                    WindowManager.LayoutParams attrs = (WindowManager.LayoutParams) windowAttributes.get(window);
-                    if (attrs.type != WindowManager.LayoutParams.TYPE_BASE_APPLICATION
-                            || (attrs.flags & WindowManager.LayoutParams.FLAG_SECURE) != 0) continue;
-                    SurfaceControl surface = (SurfaceControl) windowSurface.get(window);
-                    if (surface != null && surface.isValid()) { anchor = copy(surface); break; }
-                }
-            } finally {
-                for (Object window : windows) {
-                    SurfaceControl surface = (SurfaceControl) windowSurface.get(window);
-                    if (surface != null) surface.release();
-                }
+            if (Build.VERSION.SDK_INT < 37) {
+                anchor = findWindowAnchor(foreground, display);
+                if (anchor == null) return null;
             }
-            if (anchor == null) return null;
             Target target = new Target(foreground.taskId, uid, bounds, taskSurface, anchor, policy, borrowed);
             borrowed.add(target);
             taskSurface = null;
@@ -159,6 +162,30 @@ final class AppNavigationTaskSurface {
         } finally {
             if (taskSurface != null) taskSurface.release();
             if (anchor != null) anchor.release();
+        }
+    }
+
+    private SurfaceControl findWindowAnchor(ActivityManager.RunningTaskInfo foreground, int display)
+            throws ReflectiveOperationException {
+        if (visibleWindows == null || windowManager == null
+                || !(visibleWindows.invoke(windowManager, display) instanceof java.util.List<?> windows)) return null;
+        try {
+            for (Object window : windows) {
+                if (window == null || windowTask.getInt(window) != foreground.taskId || windowMode.getInt(window) != 1
+                        || !foreground.topActivity.equals((ComponentName) windowComponent.get(window))) continue;
+                WindowManager.LayoutParams attrs = (WindowManager.LayoutParams) windowAttributes.get(window);
+                if (attrs == null || attrs.type != WindowManager.LayoutParams.TYPE_BASE_APPLICATION
+                        || (attrs.flags & WindowManager.LayoutParams.FLAG_SECURE) != 0) continue;
+                SurfaceControl surface = (SurfaceControl) windowSurface.get(window);
+                if (surface != null && surface.isValid()) return copy(surface);
+            }
+            return null;
+        } finally {
+            for (Object window : windows) {
+                if (window == null) continue;
+                SurfaceControl surface = (SurfaceControl) windowSurface.get(window);
+                if (surface != null) surface.release();
+            }
         }
     }
 
@@ -171,7 +198,9 @@ final class AppNavigationTaskSurface {
                 && a.bounds.equals(b.bounds) && a.policy.variance == b.policy.variance
                 && a.policy.fullscreenVariance == b.policy.fullscreenVariance
                 && (Boolean) sameSurface.invoke(a.surface, b.surface)
-                && (Boolean) sameSurface.invoke(a.windowSurface, b.windowSurface);
+                && (a.windowSurface == null || b.windowSurface == null
+                        ? a.windowSurface == b.windowSurface
+                        : (Boolean) sameSurface.invoke(a.windowSurface, b.windowSurface));
     }
 
     static void remove(SurfaceControl surface) {
@@ -197,7 +226,11 @@ final class AppNavigationTaskSurface {
             this.policy = policy;
         }
         @Override public void close() {
-            if (released.compareAndSet(false, true)) { owner.remove(this); surface.release(); windowSurface.release(); }
+            if (released.compareAndSet(false, true)) {
+                owner.remove(this);
+                surface.release();
+                if (windowSurface != null) windowSurface.release();
+            }
         }
     }
 }

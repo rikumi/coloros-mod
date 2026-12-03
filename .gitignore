@@ -44,3 +44,4 @@ app/build
 /.kotlin/
 !/scripts/check-font-app-mounts.py
 !/scripts/RemoteZipFontTest.java
+!/scripts/MonetBlackPaletteTest.java

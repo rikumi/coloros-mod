@@ -25,6 +25,7 @@ public final class StatusBarExtrasHooks {
     public static void hookCarrier(XC_LoadPackage.LoadPackageParam lp) {
         QsCarrierRows.hook(lp);
         if (android.os.Build.VERSION.SDK_INT <= 35) hookLegacyCarrier(lp);
+        if (android.os.Build.VERSION.SDK_INT >= 37) hookModernCarrierVisibility(lp);
         try {
             XposedHelpers.findAndHookDeclaredMethod(
                     "com.oplus.systemui.qs.OplusQuickStatusBarHeader", lp.classLoader,
@@ -74,6 +75,44 @@ public final class StatusBarExtrasHooks {
                 }
             });
         } catch (Throwable t) { log("separate QS carrier hook failed: " + t); }
+    }
+
+    private static void hookModernCarrierVisibility(XC_LoadPackage.LoadPackageParam lp) {
+        try {
+            XposedHelpers.findAndHookMethod(View.class, "setVisibility", int.class, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    if (Boolean.TRUE.equals(applyingCarrierVisibility.get())) return;
+                    synchronized (carriers) {
+                        if (!carriers.containsKey(p.thisObject)) return;
+                        carriers.put((View) p.thisObject, (Integer) p.args[0]);
+                    }
+                    if (readBoolCached(KEY_QS_CARRIER_ENABLED, false)) p.args[0] = View.GONE;
+                }
+            });
+        } catch (Throwable t) { log("QS carrier visibility hook failed: " + t); }
+        try {
+            XposedHelpers.findAndHookDeclaredMethod(
+                    "com.oplus.systemui.seamless.widget.StatusBarFakeFrame", lp.classLoader,
+                    "dispatchDraw", android.graphics.Canvas.class, new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam p) {
+                            if (!readBoolCached(KEY_QS_CARRIER_ENABLED, false)) return;
+                            View frame = (View) p.thisObject;
+                            if (!(frame.getParent() instanceof View parent)
+                                    || parent.getId() == View.NO_ID) return;
+                            // Fake frames draw their source directly, even when its visibility is GONE.
+                            try {
+                                switch (parent.getResources().getResourceEntryName(parent.getId())) {
+                                    case "qs_fake_carrier_container":
+                                    case "qs_fake_keyguard_carrier_container":
+                                    case "qs_keyguard_fake_carrier_container":
+                                    case "oplus_fake_carrier_container":
+                                        p.setResult(null);
+                                        break;
+                                }
+                            } catch (android.content.res.Resources.NotFoundException ignored) { }
+                        }
+                    });
+        } catch (Throwable t) { log("QS fake carrier draw hook failed: " + t); }
     }
 
     private static void hookLegacyCarrier(XC_LoadPackage.LoadPackageParam lp) {

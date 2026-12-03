@@ -5,6 +5,8 @@ import static com.rikumi.colorosmod.XposedInit.*;
 import android.animation.ObjectAnimator;
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.hardware.HardwareBuffer;
 import android.net.Uri;
@@ -226,6 +228,13 @@ public final class LauncherHooks {
 
     private static final String EXTRA_RECENTS_BLEND = "recentsBlendColor";
     private static final float[] RECENTS_CLEAR_BLEND = new float[]{0f, 0f, 0f, 0f};
+    private static final java.util.WeakHashMap<View, android.content.res.ColorStateList>
+            sStaticScrimTints = new java.util.WeakHashMap<>();
+    private static final android.os.Handler sRecentsRefreshHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private static final String[] RECENTS_GESTURE_FLAGS = {
+            "getGestureStart", "getRecentAnimateDragging", "getSpringAnimToRecent"
+    };
 
     private static final class DrawerIconState {
         int paddingLeft;
@@ -747,6 +756,11 @@ public final class LauncherHooks {
         LauncherIconContourHooks.cleanup();
         LauncherWidgetContourHooks.cleanup();
         DrawerInstallTimeHooks.cleanupForHotReload();
+        sRecentsRefreshHandler.removeCallbacksAndMessages(null);
+        synchronized (sStaticScrimTints) {
+            sStaticScrimTints.forEach(View::setForegroundTintList);
+            sStaticScrimTints.clear();
+        }
         sLastPowerSaveTaskLockEnabled = null;
         new android.os.Handler(android.os.Looper.getMainLooper()).removeCallbacksAndMessages(sPowerSaveTaskLockToken);
         // 在主线程执行: 置 false 后再移除队列, 保证旧 generation 不会再调用 forceReload。
@@ -1201,8 +1215,18 @@ public final class LauncherHooks {
 
     static void openHideAppsFolder(android.content.Context ctx) {
         try {
-            Class<?> mgr = XposedHelpers.findClass(
+            Class<?> mgr = XposedHelpers.findClassIfExists(
                     "com.android.launcher.filter.DeepProtectedAppsManager", ctx.getClassLoader());
+            if (mgr == null) {
+                if (Build.VERSION.SDK_INT >= 37 && "com.android.launcher".equals(ctx.getPackageName())
+                        && ctx.checkSelfPermission("oplus.permission.OPLUS_COMPONENT_SAFE")
+                            == PackageManager.PERMISSION_GRANTED) {
+                    // Use the desktop entry of Launcher's own protected receiver.
+                    ctx.sendBroadcast(new Intent("oplus.intent.action.SHOW_DEEP_PROTECT_APPS")
+                            .setPackage(ctx.getPackageName()).putExtra("openType", 1));
+                }
+                return;
+            }
             java.lang.reflect.Method factory;
             try {
                 factory = XposedHelpers.findMethodExact(mgr, "getInstance", Context.class);
@@ -1627,7 +1651,13 @@ public final class LauncherHooks {
                 sAbstractFloatingViewClass = XposedHelpers.findClass(
                         "com.android.launcher3.AbstractFloatingView", cl);
             }
-            // AbstractFloatingView.getOpenFolder(ActivityContext): 当前打开的文件夹(含打开/关闭动画期间)。
+            if (Build.VERSION.SDK_INT >= 37) {
+                try {
+                    // The folder stays attached during the closing animation, but is no longer open.
+                    return XposedHelpers.callStaticMethod(sAbstractFloatingViewClass, "getAnyFolder",
+                            launcher) != null;
+                } catch (NoSuchMethodError missing) { }
+            }
             return XposedHelpers.callStaticMethod(sAbstractFloatingViewClass, "getOpenFolder", launcher) != null;
         } catch (Throwable t) {
             return false;
@@ -1635,51 +1665,45 @@ public final class LauncherHooks {
     }
 
     public static void hookRecentsBackgroundTransparent(final XC_LoadPackage.LoadPackageParam lpparam) {
-        final Class<?> overviewScrimClass;
-        try {
-            overviewScrimClass = XposedHelpers.findClass(
-                    "com.android.launcher3.graphics.OplusOverviewScrim", lpparam.classLoader);
-        } catch (Throwable t) {
-            log("HOOK FAIL launcher recents scrim class: " + Log.getStackTraceString(t));
-            return;
-        }
+        LauncherRecentsDrawingHooks.hook(lpparam);
+        hookWorkspaceScrimColors(lpparam);
+        hookLauncherScrimDraw(lpparam.classLoader);
+        hookRecentsBlurBlend(lpparam);
+        hookModernRecentsGestureRefresh(lpparam.classLoader);
+        hookLegacyRecentsBorder(lpparam.classLoader);
+    }
 
-        XC_MethodHook clearScrim = new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
-                if (overviewScrimClass.isInstance(param.thisObject)
-                        && readBool(KEY_RECENTS_BG_TRANSPARENT_ENABLED, false)) {
-                    param.args[0] = 0f;
-                }
-            }
-        };
-        // 桌面状态动画与返回手势分别使用单参数和带 channel 的双参数入口。
+    private static void hookLauncherScrimDraw(ClassLoader loader) {
         try {
-            XposedHelpers.findAndHookDeclaredMethod(
-                    "com.android.launcher3.graphics.Scrim", lpparam.classLoader,
-                    "setScrimProgress", float.class, clearScrim);
-            log("HOOK OK launcher Scrim#setScrimProgress(float)");
-        } catch (Throwable t) {
-            log("HOOK FAIL launcher Scrim#setScrimProgress(float): " + Log.getStackTraceString(t));
-        }
-
-        try {
-            XposedHelpers.findAndHookDeclaredMethod(
-                    "com.android.launcher3.graphics.Scrim", lpparam.classLoader,
-                    "setScrimProgress", float.class, int.class, clearScrim);
-            log("HOOK OK launcher Scrim#setScrimProgress(float,int)");
-        } catch (Throwable t) {
-            log("HOOK FAIL launcher Scrim#setScrimProgress(float,int): " + Log.getStackTraceString(t));
-        }
-
-        try {
+            Class<?> overviewScrimClass = XposedHelpers.findClass(
+                    "com.android.launcher3.graphics.OplusOverviewScrim", loader);
+            Class<?> container = XposedHelpers.findClassIfExists(
+                    "com.android.launcher3.RecentContainerView", loader);
+            Class<?> dragLayer = XposedHelpers.findClassIfExists(
+                    "com.android.launcher3.dragndrop.DragLayer", loader);
+            // Both gesture channels reach draw(); leave the native progress intact for restoration.
+            deoptimizeScrimCaller(container, "dispatchDraw", Canvas.class);
+            deoptimizeScrimCaller(dragLayer, "dispatchDraw", Canvas.class);
+            deoptimizeScrimCaller(dragLayer, "drawChild", Canvas.class, View.class, long.class);
             XposedHelpers.findAndHookMethod(
-                    "com.android.launcher3.graphics.Scrim", lpparam.classLoader,
+                    "com.android.launcher3.graphics.Scrim", loader,
                     "draw", Canvas.class, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (overviewScrimClass.isInstance(param.thisObject)
-                                    && readBool(KEY_RECENTS_BG_TRANSPARENT_ENABLED, false)) {
+                            boolean recents = readBoolCached(KEY_RECENTS_BG_TRANSPARENT_ENABLED, false);
+                            boolean folder = readBoolCached(KEY_FOLDER_BG_TRANSPARENT_ENABLED, false);
+                            if (!recents && !folder) return;
+                            if (overviewScrimClass.isInstance(param.thisObject)) {
+                                if (recents) param.setResult(null);
+                                return;
+                            }
+                            if (dragLayer == null) return;
+                            Object root = XposedHelpers.getObjectField(param.thisObject, "mRoot");
+                            if (!dragLayer.isInstance(root)) return;
+                            Object launcher = XposedHelpers.getObjectField(root, "mActivity");
+                            if (launcher == null) return;
+                            if ((recents && isRecentsBackground(launcher, loader))
+                                    || (folder && isLauncherFolderOpen(launcher, loader))) {
                                 param.setResult(null);
                             }
                         }
@@ -1687,25 +1711,25 @@ public final class LauncherHooks {
         } catch (Throwable t) {
             log("HOOK FAIL launcher recents scrim draw: " + Log.getStackTraceString(t));
         }
+    }
 
+    private static void hookRecentsBlurBlend(XC_LoadPackage.LoadPackageParam lpparam) {
         try {
             Class<?> depthClass = XposedHelpers.findClass(
                     "com.android.launcher3.uioverrides.states.OplusDepthController", lpparam.classLoader);
+            hookRecentsStaticBlurTint(depthClass, lpparam.classLoader);
             XposedHelpers.findAndHookMethod(depthClass, "setBlur", float.class, boolean.class,
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!readBool(KEY_RECENTS_BG_TRANSPARENT_ENABLED, false)) return;
+                            if (!readBoolCached(KEY_RECENTS_BG_TRANSPARENT_ENABLED, false)) return;
                             try {
                                 Object launcher = XposedHelpers.getObjectField(
                                         param.thisObject, "mLauncher");
-                                if (launcher == null
-                                        || !(isLauncherInOverview(launcher, lpparam.classLoader)
-                                        || isLauncherRecentsGestureActive(launcher))) {
-                                    return;
-                                }
+                                if (launcher == null || !isRecentsBackground(launcher, lpparam.classLoader)) return;
                                 float[] blend = (float[]) XposedHelpers.getObjectField(
                                         param.thisObject, "mBlurBlendColor");
+                                if (blend.length != RECENTS_CLEAR_BLEND.length) return;
                                 param.setObjectExtra(EXTRA_RECENTS_BLEND, blend.clone());
                                 System.arraycopy(RECENTS_CLEAR_BLEND, 0, blend, 0, blend.length);
                             } catch (Throwable t) {
@@ -1743,23 +1767,27 @@ public final class LauncherHooks {
             log("launcher legacy recents gesture refresh unavailable: " + t);
         }
         try {
-            XposedHelpers.findAndHookMethod(
-                    "com.android.quickstep.views.OplusRecentsViewImpl", lpparam.classLoader,
-                    "onGestureAnimationEnd", new XC_MethodHook() {
+            Class<?> legacyRecents = XposedHelpers.findClassIfExists(
+                    "com.android.quickstep.views.OplusRecentsViewImpl", lpparam.classLoader);
+            if (legacyRecents != null) XposedHelpers.findAndHookMethod(
+                    legacyRecents, "onGestureAnimationEnd", new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             refreshRecentsGestureBlend(param.thisObject, "mActivity");
                         }
                     });
-
         } catch (Throwable t) {
             log("HOOK FAIL launcher recents gesture end refresh: " + t);
         }
+    }
 
+    private static void hookLegacyRecentsBorder(ClassLoader loader) {
         try {
             Class<?> thumbnailViewClass = XposedHelpers.findClass(
-                    "com.android.quickstep.views.OplusTaskThumbnailViewImpl", lpparam.classLoader);
-            XposedHelpers.findAndHookMethod(thumbnailViewClass, "drawOnCanvas", Canvas.class,
+                    "com.android.quickstep.views.OplusTaskThumbnailViewImpl", loader);
+            if (!hasDeclaredMethod(thumbnailViewClass, "drawOnCanvas", Canvas.class,
+                    float.class, float.class, float.class, float.class, float.class)) return;
+            XposedHelpers.findAndHookDeclaredMethod(thumbnailViewClass, "drawOnCanvas", Canvas.class,
                     float.class, float.class, float.class, float.class, float.class,
                     new XC_MethodHook() {
                         @Override
@@ -1775,12 +1803,122 @@ public final class LauncherHooks {
         }
     }
 
+    private static void deoptimizeScrimCaller(Class<?> type, String method, Class<?>... args) {
+        if (type == null) return;
+        try {
+            XposedBridge.deoptimize(XposedHelpers.findMethodDeclared(type, method, args));
+        } catch (NoSuchMethodError missing) { }
+    }
+
+    private static void hookRecentsStaticBlurTint(Class<?> depth, ClassLoader loader) {
+        if (Build.VERSION.SDK_INT < 37) return;
+        try {
+            java.lang.reflect.Field field = depth.getDeclaredField("mStaticBlurView");
+            XposedHelpers.findAndHookDeclaredMethod(field.getType(), "setAlpha", float.class,
+                    new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam p) {
+                            View view = (View) p.thisObject;
+                            Context launcher = view.getContext();
+                            boolean hide = readBoolCached(KEY_RECENTS_BG_TRANSPARENT_ENABLED, false)
+                                    && isRecentsBackground(launcher, loader);
+                            synchronized (sStaticScrimTints) {
+                                boolean hadTint = sStaticScrimTints.containsKey(view);
+                                if (hide && !hadTint) {
+                                    sStaticScrimTints.put(view, view.getForegroundTintList());
+                                    view.setForegroundTintList(android.content.res.ColorStateList.valueOf(Color.TRANSPARENT));
+                                } else if (!hide && hadTint) {
+                                    view.setForegroundTintList(sStaticScrimTints.remove(view));
+                                }
+                            }
+                            // The solid fallback has no wallpaper bitmap worth preserving.
+                            if (hide && view.getBackground() instanceof android.graphics.drawable.ColorDrawable) {
+                                p.args[0] = 0f;
+                            }
+                        }
+                    });
+        } catch (NoSuchFieldException | NoSuchMethodError missing) {
+            // No static blur fallback on this launcher.
+        } catch (Throwable error) {
+            log("HOOK FAIL launcher static blur tint: " + error);
+        }
+    }
+
+    private static void hookModernRecentsGestureRefresh(ClassLoader loader) {
+        if (Build.VERSION.SDK_INT < 37) return;
+        Class<?> recents = XposedHelpers.findClassIfExists(
+                "com.android.quickstep.views.LauncherRecentsView", loader);
+        if (recents == null) return;
+        XC_MethodHook refresh = new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (p.hasThrowable() || !recents.isInstance(p.thisObject)) return;
+                if (!readBoolCached(KEY_RECENTS_BG_TRANSPARENT_ENABLED, false)) return;
+                View view = (View) p.thisObject;
+                sRecentsRefreshHandler.removeCallbacksAndMessages(view);
+                sRecentsRefreshHandler.postAtTime(() -> {
+                    try {
+                        refreshRecentsBlend(XposedHelpers.callMethod(view, "getActivity"));
+                    } catch (Throwable error) {
+                        log("recents gesture blend refresh failed: " + error);
+                    }
+                }, view, android.os.SystemClock.uptimeMillis());
+            }
+        };
+        for (String name : new String[]{"setGestureStart", "setRecentAnimateDragging", "setSpringAnimToRecent"}) {
+            try {
+                XposedHelpers.findAndHookMethod(recents, name, boolean.class, refresh);
+            } catch (NoSuchMethodError missing) { }
+            catch (Throwable error) { log("HOOK FAIL launcher recents " + name + ": " + error); }
+        }
+    }
+
+    private static void hookWorkspaceScrimColors(XC_LoadPackage.LoadPackageParam lp) {
+        if (Build.VERSION.SDK_INT < 37) return;
+        for (String state : new String[]{"OverviewState", "BackgroundAppState", "QuickSwitchState"}) {
+            try {
+                XposedHelpers.findAndHookDeclaredMethod(
+                        "com.android.launcher3.uioverrides.states." + state, lp.classLoader,
+                        "getWorkspaceScrimColor", "com.android.launcher3.Launcher", new XC_MethodHook() {
+                            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                                if (readBoolCached(KEY_RECENTS_BG_TRANSPARENT_ENABLED, false)) {
+                                    p.setResult(Color.TRANSPARENT);
+                                }
+                            }
+                        });
+            } catch (NoSuchMethodError | XposedHelpers.ClassNotFoundError missing) {
+                // Older state implementations may not provide a separate workspace tint.
+            } catch (Throwable error) {
+                log("HOOK FAIL launcher " + state + " workspace scrim: " + error);
+            }
+        }
+    }
+
+    private static boolean hasDeclaredMethod(Class<?> type, String name, Class<?>... parameters) {
+        try {
+            XposedHelpers.findMethodDeclared(type, name, parameters);
+            return true;
+        } catch (NoSuchMethodError missing) {
+            return false;
+        }
+    }
+
+    private static boolean isRecentsBackground(Object launcher, ClassLoader loader) {
+        Object overview = launcherOverviewState(loader);
+        return (overview != null && (launcherTargetState(loader) == overview
+                || launcherCurrentState(launcher) == overview))
+                || isLauncherRecentsGestureActive(launcher);
+    }
+
     private static boolean isLauncherRecentsGestureActive(Object launcher) {
         try {
             Object recents = XposedHelpers.callMethod(launcher, "getOverviewPanel");
             if (recents == null) return false;
-            if (XposedHelpers.getBooleanField(recents, "mGestureActive")) return true;
-            return Boolean.TRUE.equals(XposedHelpers.callMethod(recents, "getRecentAnimateDragging"));
+            for (String method : RECENTS_GESTURE_FLAGS) {
+                try {
+                    if (Boolean.TRUE.equals(XposedHelpers.callMethod(recents, method))) return true;
+                } catch (NoSuchMethodError missing) { }
+            }
+            try { return XposedHelpers.getBooleanField(recents, "mGestureActive"); }
+            catch (NoSuchFieldError missing) { return false; }
         } catch (Throwable ignored) {
             return false;
         }
@@ -1789,14 +1927,18 @@ public final class LauncherHooks {
     private static void refreshRecentsGestureBlend(Object owner, String launcherField) {
         if (!readBool(KEY_RECENTS_BG_TRANSPARENT_ENABLED, false)) return;
         try {
-            Object launcher = XposedHelpers.getObjectField(owner, launcherField);
-            Object depth = XposedHelpers.callMethod(launcher, "getDepthController");
-            if (depth == null) return;
-            float blur = ((Number) XposedHelpers.callMethod(depth, "getCurrentBlur")).floatValue();
-            if (blur >= 0f) XposedHelpers.callMethod(depth, "setBlur", blur, false);
+            refreshRecentsBlend(XposedHelpers.getObjectField(owner, launcherField));
         } catch (Throwable error) {
             log("recents gesture blend refresh failed: " + error);
         }
+    }
+
+    private static void refreshRecentsBlend(Object launcher) {
+        if (launcher == null) return;
+        Object depth = XposedHelpers.callMethod(launcher, "getDepthController");
+        if (depth == null) return;
+        float blur = ((Number) XposedHelpers.callMethod(depth, "getCurrentBlur")).floatValue();
+        if (blur >= 0f) XposedHelpers.callMethod(depth, "setBlur", blur, true);
     }
 
     private static void drawRecentsTaskScreenshotBorder(Object thumbnailView, Canvas canvas) {
