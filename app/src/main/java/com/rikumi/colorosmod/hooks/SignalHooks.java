@@ -528,8 +528,7 @@ public final class SignalHooks {
 
     private static void alignNetworkLabel(Mobile mobile) {
         if (mobile.label == null || mobile.label.getVisibility() != View.VISIBLE || mobile.label.getLayout() == null) return;
-        // 合并时卡 1 制式相对上一版向左移动 1dp，两张上网卡均保留 5dp 间距。
-        float gap = (mobile.second != null ? 5 : 2) * density(mobile.root);
+        float gap = 2 * density(mobile.root);
         int[] location = new int[2]; mobile.label.getLocationInWindow(location);
         float textRight = location[0] + mobile.label.getPaddingLeft() + mobile.label.getLayout().getLineRight(0);
         // 以上下两排信号的整体左缘为基准，并应用上网卡位置补偿。
