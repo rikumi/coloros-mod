@@ -84,6 +84,7 @@
     <string name="ui_recents_hide_freeform">"多任务隐藏小窗应用"</string>
     <string name="ui_recents_hide_closed_freeform">关闭小窗时从多任务隐藏</string>
     <string name="ui_float_edge_hang">"悬浮小窗贴边挂机"</string>
+    <string name="ui_float_keep_games_open">禁止游戏时小窗自动贴边</string>
     <string name="ui_float_edge_mute">"小窗贴边挂机静音"</string>
     <string name="ui_float_visual">"小窗视觉"</string>
     <string name="ui_float_white_bar">"小窗贴边显示为白色竖条"</string>

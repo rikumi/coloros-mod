@@ -26,18 +26,20 @@ final class LauncherDockGapHooks {
             }
         }
         if (update == null) throw new NoSuchMethodException("workspace update");
-        // 17.3.12 WorkspaceParam.b holds its ViewParam padding; d caches bottom padding.
+        // WorkspaceParam.b holds its ViewParam padding; d caches bottom padding.
         Field padding = workspace.getDeclaredField("b");
         Field rect = padding.getType().getDeclaredField("a");
         Field bottom = workspace.getDeclaredField("d");
-        if (rect.getType() != Rect.class || bottom.getType() != int.class)
+        // ColorOS 17.0.1.201 declares the padding slot as Object and stores a Rect.
+        if (!rect.getType().isAssignableFrom(Rect.class) || bottom.getType() != int.class)
             throw new NoSuchFieldException("workspace padding contract");
         padding.setAccessible(true); rect.setAccessible(true); bottom.setAccessible(true);
         Method recalculate = update;
         XposedBridge.hookMethod(update, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam p) throws Throwable {
                 if (p.hasThrowable() || !readBool(KEY_INDICATOR_ENABLED, false)) return;
-                Rect value = (Rect) rect.get(padding.get(p.thisObject));
+                Object viewParam = padding.get(p.thisObject);
+                if (viewParam == null || !(rect.get(viewParam) instanceof Rect value)) return;
                 int requested = Math.round(Math.max(0, Math.min(32,
                         readInt(KEY_INDICATOR_DP, INDICATOR_REDUCE_DP))) * density);
                 int delta = shift(value, requested, bottom.getInt(p.thisObject));

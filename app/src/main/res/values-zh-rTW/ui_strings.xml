@@ -77,6 +77,7 @@
     <string name="ui_recents_hide_freeform">"多工隱藏小視窗應用程式"</string>
     <string name="ui_recents_hide_closed_freeform">關閉小視窗時從多工隱藏</string>
     <string name="ui_float_edge_hang">"懸浮小視窗貼邊掛機"</string>
+    <string name="ui_float_keep_games_open">禁止遊戲時小視窗自動貼邊</string>
     <string name="ui_float_edge_mute">"小視窗貼邊掛機靜音"</string>
     <string name="ui_float_visual">"小視窗視覺"</string>
     <string name="ui_float_white_bar">"小視窗貼邊顯示為白色豎條"</string>

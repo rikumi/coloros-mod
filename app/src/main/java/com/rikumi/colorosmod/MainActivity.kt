@@ -408,6 +408,7 @@ private val FLOATWINDOW: List<SettingsItem> = listOf(
     SwitchItem("recents_hide_freeform_enabled", R.string.ui_recents_hide_freeform),
     SwitchItem("recents_hide_closed_freeform_enabled", R.string.ui_recents_hide_closed_freeform, masterManaged = false),
     SwitchItem("float_window_edge_hang_enabled", R.string.ui_float_edge_hang),
+    SwitchItem(XposedInit.KEY_FLOAT_WINDOW_KEEP_GAMES_OPEN, R.string.ui_float_keep_games_open),
     SwitchItem("float_window_edge_hang_mute_enabled", R.string.ui_float_edge_mute),
     GroupTitleItem(R.string.ui_float_visual),
     SwitchItem(XposedInit.KEY_FLOAT_WINDOW_DISABLE_ROTATION_ANIMATION, R.string.ui_float_window_disable_rotation_animation),

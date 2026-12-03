@@ -79,6 +79,7 @@ public class XposedInit extends XposedModule {
     public static final String KEY_DISABLE_LAUNCHER_SECONDARY_MENU_ENABLED = "disable_launcher_secondary_menu_enabled";
     public static final String KEY_FLOAT_WINDOW_COUNT_ENABLED = "float_window_count_enabled";
     public static final String KEY_FLOAT_WINDOW_COUNT = "float_window_count";
+    public static final String KEY_FLOAT_WINDOW_KEEP_GAMES_OPEN = "float_window_keep_games_open";
     public static final String KEY_QS_CARRIER_ENABLED = "qs_carrier_enabled";
     public static final String KEY_QS_TOPMARGIN_ENABLED = "qs_topmargin_enabled";
     public static final String KEY_NOTIFICATION_SUBTITLE_ENABLED = "notification_subtitle_enabled";
@@ -1296,6 +1297,7 @@ public class XposedInit extends XposedModule {
             com.rikumi.colorosmod.hooks.SystemFontHooks.hook(lpparam);
             // system_server: 承载"贴边最小化"的真正提交逻辑(com.android.server.wm.FlexibleTaskController)
             SystemServerHooks.hookFloatWindowEdgeHangSystemServer(lpparam);
+            com.rikumi.colorosmod.hooks.FloatWindowGameAutoDockHooks.hook(lpparam.classLoader);
             // system_server: 贴边挂机静音, 走系统多应用音量通道
             SystemServerHooks.hookFloatWindowEdgeHangMute(lpparam);
             // system_server: 横屏应用小窗保持比例(com.android.server.wm.FlexibleTaskController)

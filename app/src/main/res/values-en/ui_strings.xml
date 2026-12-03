@@ -76,6 +76,7 @@
     <string name="ui_float_count">"Change floating window limit"</string>
     <string name="ui_recents_hide_freeform">"Hide floating window apps in Recents"</string>
     <string name="ui_float_edge_hang">"Dock to edge to keep running"</string>
+    <string name="ui_float_keep_games_open">Prevent floating windows from auto-docking during games</string>
     <string name="ui_float_edge_mute">"Mute running edge-docked windows"</string>
     <string name="ui_float_visual">"Floating window appearance"</string>
     <string name="ui_float_white_bar">"White vertical bar for edge-docked"</string>
