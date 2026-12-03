@@ -537,7 +537,7 @@ private val SYSTEM_FONTS: List<SettingsItem> = listOf(
         listOf(R.string.ui_font_default, R.string.ui_font_inter, R.string.ui_font_manrope, R.string.ui_font_figtree, R.string.ui_font_custom),
         optionValues = listOf(0, 1, 2, 4, 3)),
     SelectItem("system_font_mono", R.string.ui_system_font_mono, listOf(R.string.ui_font_default, R.string.ui_font_maple, R.string.ui_font_jetbrains, R.string.ui_font_fira, R.string.ui_font_cascadia, R.string.ui_font_custom), defaultValue = -1, optionValues = listOf(-1, 0, 1, 2, 3, 4)),
-    SelectItem("system_font_emoji", R.string.ui_system_font_emoji, listOf(R.string.ui_font_default, R.string.ui_font_emoji_apple, R.string.ui_font_emoji_joypixels, R.string.ui_font_emoji_twitter, R.string.ui_font_emoji_samsung, R.string.ui_font_emoji_noto_3d, R.string.ui_font_custom), defaultValue = com.rikumi.colorosmod.hooks.SystemFontHooks.DEFAULT_EMOJI, optionValues = listOf(0, 1, 2, 3, 4, 7, 8)),
+    SelectItem("system_font_emoji", R.string.ui_system_font_emoji, listOf(R.string.ui_font_default, R.string.ui_font_emoji_apple, R.string.ui_font_emoji_joypixels, R.string.ui_font_emoji_twitter, R.string.ui_font_emoji_samsung, R.string.ui_font_emoji_noto_3d, R.string.ui_font_custom), defaultValue = com.rikumi.colorosmod.hooks.SystemFontHooks.DEFAULT_EMOJI, optionValues = listOf(0, 1, 2, 3, 4, com.rikumi.colorosmod.hooks.SystemFontHooks.NOTO_3D_EMOJI, 8)),
     SwitchItem("system_font_disable_replacement", R.string.ui_system_font_disable_replacement, developerConfirmedSubtitle = R.string.ui_system_font_disable_replacement_hint),
     SwitchItem("system_font_mount_enabled", R.string.ui_system_font_mount_enabled),
     FontAppsItem(R.string.ui_system_font_mount_apps),

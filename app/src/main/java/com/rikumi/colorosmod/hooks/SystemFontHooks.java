@@ -20,7 +20,8 @@ public final class SystemFontHooks {
     public static final String PREFS = "system_fonts";
     public static final String ZH = "system_font_zh", LATIN = "system_font_latin", MONO = "system_font_mono";
     public static final String EMOJI = "system_font_emoji";
-    public static final int DEFAULT_EMOJI = 7;
+    public static final int DEFAULT_EMOJI = 0;
+    public static final int NOTO_3D_EMOJI = 7;
     public static final int CUSTOM_EMOJI = 8;
     public static int defaultChoice(String slot) { return slot.equals(MONO) ? -1 : slot.equals(EMOJI) ? DEFAULT_EMOJI : 0; }
     public static final String DISABLE_REPLACEMENT = "system_font_disable_replacement";
@@ -120,7 +121,7 @@ public final class SystemFontHooks {
                         .map(file -> "system:" + file.getAbsolutePath()).toArray(String[]::new);
             } else if (slot.equals(EMOJI)) {
                 String remote = prefs.getString(EMOJI + "_file", "");
-                if (remote.isEmpty() || (choice != DEFAULT_EMOJI && choice != CUSTOM_EMOJI && (choice < 1 || choice > 4))) return null;
+                if (remote.isEmpty() || (choice != NOTO_3D_EMOJI && choice != CUSTOM_EMOJI && (choice < 1 || choice > 4))) return null;
                 sources = new String[]{"remote:" + remote};
             } else if (choice == custom) {
                 String remote = prefs.getString(slot + "_file", "");

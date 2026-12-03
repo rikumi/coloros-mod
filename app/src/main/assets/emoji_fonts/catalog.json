@@ -29,7 +29,7 @@
   },
   {
     "name": "Noto 3D",
-    "url": "https://mirror.nju.edu.cn/github-release/googlefonts/noto-emoji/Unicode%2018.0/Noto-3D-Emoji-Fonts.zip",
+    "url": "https://github.com/googlefonts/noto-emoji/releases/download/v2026-09-24-unicode18_0/Noto-3D-Emoji-Fonts.zip",
     "zipEntry": "Noto-3D-192.ttf",
     "id": 7
   }

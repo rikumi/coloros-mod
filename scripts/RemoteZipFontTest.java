@@ -11,7 +11,7 @@ import java.util.zip.*;
 public final class RemoteZipFontTest {
     private static byte[] archive, payload;
     private static String etag = "\"v1\"";
-    private static boolean ranges = true, corrupt = false;
+    private static boolean ranges = true, suffixRanges = true, corrupt = false;
     private static byte[] zip(byte[] content, int padding, boolean stored) throws IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(output)) {
@@ -48,7 +48,10 @@ public final class RemoteZipFontTest {
                 boolean partial = ranges && range != null;
                 if (partial) {
                     String[] values = range.substring(6).split("-", -1);
-                    if (values[0].isEmpty()) start = Math.max(0, bytes.length - Integer.parseInt(values[1]));
+                    if (values[0].isEmpty()) {
+                        if (!suffixRanges) { exchange.sendResponseHeaders(501, -1); return; }
+                        start = Math.max(0, bytes.length - Integer.parseInt(values[1]));
+                    }
                     else { start = Integer.parseInt(values[0]); end = Integer.parseInt(values[1]); }
                     exchange.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + end + "/" + bytes.length);
                 }
@@ -141,6 +144,14 @@ public final class RemoteZipFontTest {
             RemoteZipFont.Entry tiny = RemoteZipFont.locate(url, "font.ttf");
             RemoteZipFont.download(url, tiny, output, null); equal(new byte[100], output);
             System.out.println("PASS: suffix ranges for archives shorter than 65557 bytes");
+
+            suffixRanges = false;
+            RemoteZipFont.Entry explicitTiny = RemoteZipFont.locate(url, "font.ttf");
+            RemoteZipFont.download(url, explicitTiny, output, null); equal(new byte[100], output);
+            archive = zip(payload, 90000, false);
+            RemoteZipFont.Entry explicit = RemoteZipFont.locate(url, "font.ttf");
+            RemoteZipFont.download(url, explicit, output, null); equal(payload, output);
+            System.out.println("PASS: explicit ranges after HTTP 501 for suffix ranges");
         } finally { server.stop(0); output.delete(); }
     }
 }
