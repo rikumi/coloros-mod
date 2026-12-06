@@ -238,6 +238,11 @@ internal fun SettingsCard(
 }
 
 @Composable
+internal fun SettingsWarningCard(content: @Composable ColumnScope.() -> Unit) {
+    SettingsCard(backgroundColor = Color(0xFFFFBE0A).copy(alpha = 0.18f), content = content)
+}
+
+@Composable
 internal fun SettingsCardRow(
     first: Boolean,
     last: Boolean,

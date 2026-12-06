@@ -2,7 +2,6 @@ package com.rikumi.colorosmod
 
 import android.content.pm.PackageManager
 import androidx.compose.runtime.*
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,7 +55,7 @@ internal fun ScopeWarningCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var opening by remember { mutableStateOf(false) }
-    SettingsCard(backgroundColor = Color(0xFFFFBE0A).copy(alpha = 0.18f)) {
+    SettingsWarningCard {
         SettingsCategoryRow(
             icon = null,
             title = context.getString(R.string.ui_scope_missing),

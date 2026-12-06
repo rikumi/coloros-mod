@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="ui_system_version_unsupported">不受支持的系统版本：%1$s</string>
     <string name="ui_scope_missing">有作用域未勾选，请前往勾选</string>
 </resources>

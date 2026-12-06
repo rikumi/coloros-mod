@@ -161,7 +161,15 @@ int fstatat64Proxy(int dir, const char* path, struct stat64* result, int flags) 
 }
 int accessProxy(const char* path, int mode) {
     if (lookup(path)) { if ((mode & (W_OK | X_OK)) == 0) return 0; errno = EACCES; return -1; }
+#if defined(__aarch64__)
+    // Like stat, Bionic access tail-branches to an *at function via its PLT.
+    // LSPosed's relocated branch can reach that non-BTI landing pad indirectly
+    // even for unrelated paths (File.exists and ART's framework JAR checks).
+    // Preserve access's real-UID permission check without using that trampoline.
+    return syscall(__NR_faccessat, AT_FDCWD, path, mode);
+#else
     return accessOriginal(path, mode);
+#endif
 }
 template<typename T> bool intercept(const char* name, void* replacement, T* backup, bool required = false) {
     void* target = dlsym(RTLD_DEFAULT, name);

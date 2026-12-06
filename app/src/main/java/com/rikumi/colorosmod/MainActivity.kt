@@ -609,19 +609,25 @@ private data class SwitchGroup(val desc: Int?, val items: List<SettingsItem>)
 // 过滤出实际设置项(GroupTitleItem 只是分组标题, 无 key 不参与开关)。
 private val List<SettingsItem>.switches: List<SwitchItem> get() = filterIsInstance<SwitchItem>()
 
-// 分类/全局顶部“一键启用”所管理的项目；目录屏蔽项也属于可启用功能。
+// 页面显示与分类/全局“一键启用”共用条件，版本范围与功能 Hook 的限制保持一致。
 private val SettingsItem.availableOnDevice: Boolean
-    get() = when {
-        this is SwitchItem && key == XposedInit.KEY_STACKED_SIGNAL_WIFI_RIGHT -> Build.VERSION.SDK_INT >= 37
-        this !is SwitchItem -> true
-        key == "qs_bg_brightness_enabled" || key == "qs_bg_opacity_enabled" -> Build.VERSION.SDK_INT >= 37
-        key == PlayStoreUpdatePolicy.KEY -> Build.VERSION.SDK_INT >= 37
-        key == XposedInit.KEY_DISABLE_LANDSCAPE_APP_ROTATION -> Build.VERSION.SDK_INT >= 37
-        key == XposedInit.KEY_FLOAT_WINDOW_DISABLE_ROTATION_ANIMATION -> Build.VERSION.SDK_INT >= 37
-        key == XposedInit.KEY_NOTIFICATION_ROUND_CLEAR_ALL_ENABLED -> Build.VERSION.SDK_INT >= 37
-        key == XposedInit.KEY_TABLET_LANDSCAPE_CUTOUT_INSETS_ENABLED -> TabletDevice.isTablet()
+    get() = when (settingKey) {
+        // LauncherIconPackFallbackHooks 仅接管 ColorOS 15 的图标合成实现。
+        "launcher_icon_pack_fallback_enabled" -> Build.VERSION.SDK_INT == 35
+        XposedInit.KEY_STACKED_SIGNAL_WIFI_RIGHT,
+        "qs_bg_brightness_enabled", "qs_bg_opacity_enabled",
+        PlayStoreUpdatePolicy.KEY,
+        XposedInit.KEY_DISABLE_LANDSCAPE_APP_ROTATION,
+        XposedInit.KEY_FLOAT_WINDOW_DISABLE_ROTATION_ANIMATION,
+        XposedInit.KEY_NOTIFICATION_ROUND_CLEAR_ALL_ENABLED -> Build.VERSION.SDK_INT >= 37
+        "launcher_icon_contour_enabled", "launcher_widget_contour_enabled",
+        ChargingInfoHooks.KEY -> Build.VERSION.SDK_INT >= 33
+        MonetBlack.KEY -> Build.VERSION.SDK_INT >= 34
+        "system_font_zh", "system_font_latin", "system_font_mono", "system_font_emoji",
+        "system_font_disable_replacement", "system_font_mount_enabled" -> Build.VERSION.SDK_INT >= 29
+        XposedInit.KEY_TABLET_LANDSCAPE_CUTOUT_INSETS_ENABLED -> TabletDevice.isTablet()
         else -> true
-    }
+    } && (this !is FontAppsItem || Build.VERSION.SDK_INT >= 29)
 
 private val List<SettingsItem>.masterItems: List<SettingsItem>
     get() = filter { it.availableOnDevice }.filter {
@@ -952,6 +958,16 @@ private fun HomeScreen(
                 .padding(padding)
                 ,
         ) {
+            if (Build.VERSION.SDK_INT < 35) {
+                item(key = "unsupported_system_warning") {
+                    SettingsWarningCard {
+                        io.github.suqi8.coui.kmp.basic.BasicComponent(
+                            title = ctx.getString(R.string.ui_system_version_unsupported,
+                                Build.VERSION.RELEASE.substringBefore('.')),
+                        )
+                    }
+                }
+            }
             if (missingScopes) {
                 item(key = "scope_warning") { ScopeWarningCard() }
             }
