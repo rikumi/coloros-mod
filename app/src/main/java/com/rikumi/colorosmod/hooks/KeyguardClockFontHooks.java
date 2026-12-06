@@ -188,10 +188,14 @@ public final class KeyguardClockFontHooks {
     private static void apply(TextView view, Original original) {
         try {
             if (view.getTypeface() != original.applied) original.font = view.getTypeface();
-            if (!active || !defaultTheme(original.host.get())) { restore(view, original); return; }
+            if (!active || !customized() || !defaultTheme(original.host.get())) { restore(view, original); return; }
             int family = Math.max(0, Math.min(5, readIntCached("keyguard_clock_font", 1)));
             int weight = Math.max(0, Math.min(9, readIntCached("keyguard_clock_weight", 3))) * 100;
             Typeface selected = resolve(view.getContext(), family, weight, original.font);
+            // OEM AOD separators can be private-use glyphs in a dedicated symbol font.
+            // Replacing that font makes the separator disappear even with default settings.
+            boolean nativeSymbol = privateGlyphs(view.getText());
+            if (nativeSymbol) { restore(view, original); return; }
             if (view.getTypeface() != selected) view.setTypeface(selected);
             original.applied = selected;
             original.centered = family != 0 || weight != 0;
@@ -205,6 +209,22 @@ public final class KeyguardClockFontHooks {
         } catch (Throwable error) {
             if (!failed) { failed = true; log("default keyguard clock font apply failed: " + error); }
         }
+    }
+
+    static boolean privateGlyphs(CharSequence content) {
+        for (int i = 0; content != null && i < content.length();) {
+            int codePoint = Character.codePointAt(content, i);
+            if (Character.getType(codePoint) == Character.PRIVATE_USE) return true;
+            i += Character.charCount(codePoint);
+        }
+        return false;
+    }
+
+    static boolean customized() {
+        return readIntCached("keyguard_clock_font", 1) != 0
+                || readIntCached("keyguard_clock_weight", 3) != 0
+                || readBoolCached("keyguard_clock_spacing_enabled", true)
+                || readBoolCached("keyguard_clock_monospace", true);
     }
 
     static Typeface resolve(Context context, int family, int weight, Typeface nativeFont) throws Exception {

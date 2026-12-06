@@ -591,6 +591,19 @@ private val CATEGORY_GROUPS: List<List<Category>> = listOf(
 )
 private val CATEGORIES = CATEGORY_GROUPS.flatten()
 
+internal fun settingValueTypes(): Map<String, Class<*>> = buildMap {
+    CATEGORIES.flatMap { it.items }.forEach { item -> when (item) {
+        is SwitchItem -> {
+            put(item.key, Boolean::class.javaObjectType)
+            item.sliderKey?.let { put(it, Int::class.javaObjectType) }
+            item.colorKey?.let { put(it, Int::class.javaObjectType) }
+        }
+        is SelectItem -> put(item.key, Int::class.javaObjectType)
+        is FolderBlockItem -> put(item.key, Boolean::class.javaObjectType)
+        else -> Unit
+    } }
+}
+
 // "停用应用"使用独立页面；开关模型仍参与首页的一键启用和关闭。
 private const val DISABLED_APPS_ID = "disabled_apps"
 private const val HIDDEN_NOTIFICATIONS_ID = "hidden_notifications"
@@ -891,7 +904,8 @@ private fun DetailPane(
     showBack: Boolean = true,
 ) {
     when (targetId) {
-        ABOUT_PAGE -> AboutScreen(onBack = { navigate(null) }, onOpenLicenses = { navigate(LICENSES_PAGE) }, showBack = showBack)
+        ABOUT_PAGE -> AboutScreen(onBack = { navigate(null) }, onOpenLicenses = { navigate(LICENSES_PAGE) },
+            showBack = showBack, onSettingsImported = onItemChanged)
         LICENSES_PAGE -> OpenSourceScreen(onBack = { navigate(ABOUT_PAGE) })
         HIDDEN_LAUNCHER_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("hidden_apps") })
         NAVIGATION_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("navigation") }, navigationApplications = true)

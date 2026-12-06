@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_backup">設定備份</string>
+    <string name="settings_export">匯出設定</string>
+    <string name="settings_import">匯入設定</string>
+    <string name="settings_backup_success">操作成功</string>
+    <string name="settings_backup_failed">操作失敗：%1$s</string>
+</resources>

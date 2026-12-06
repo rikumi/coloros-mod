@@ -419,7 +419,7 @@ public final class XposedHelpers {
 
     private static final Map<String, Field> FIELD_CACHE = new ConcurrentHashMap<String, Field>();
 
-    private static Field findField(Class<?> clazz, String fieldName) {
+    public static Field findField(Class<?> clazz, String fieldName) {
         String key = clazz.getName() + '#' + fieldName;
         Field cached = FIELD_CACHE.get(key);
         if (cached != null) return cached;
@@ -459,6 +459,7 @@ public final class XposedHelpers {
     public static Object setAdditionalInstanceField(Object obj, String key, Object value) {
         if (obj == null) throw new NullPointerException("object must not be null");
         if (key == null) throw new NullPointerException("key must not be null");
+        if (value == null) return removeAdditionalInstanceField(obj, key);
         Map<String, Object> fields = ADDITIONAL_FIELDS.get(obj);
         if (fields == null) {
             synchronized (ADDITIONAL_FIELDS) {

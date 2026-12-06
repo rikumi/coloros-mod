@@ -15,8 +15,8 @@ public final class WeatherHooks {
     static final String BASE = "com.oplus.weather.";
     private WeatherHooks() {}
 
-    static boolean enabled(String key) { return readBool("weather_" + key, false); }
-    static boolean usingOverseasApi() { return readInt("weather_api_region", 0) == 2; }
+    static boolean enabled(String key) { return readBoolCached("weather_" + key, false); }
+    static boolean usingOverseasApi() { return readIntCached("weather_api_region", 0) == 2; }
 
     interface Callback { void run(XC_MethodHook.MethodHookParam param) throws Throwable; }
 
@@ -143,7 +143,7 @@ public final class WeatherHooks {
         };
         for (String[] endpoint : endpoints) {
             hook(cl, "service.network.host.Host", endpoint[0], true, p -> {
-                int region = readInt("weather_api_region", 0);
+                int region = readIntCached("weather_api_region", 0);
                 if (region != 1 && region != 2) return;
                 String encoded = endpoint[region];
                 p.setResult(encoded.isEmpty() ? "" : XposedHelpers.callStaticMethod(

@@ -28,6 +28,7 @@ public final class StorePurificationHooks {
     private static final String SOFTWARE_MODE = "colorosmod.store.emptySoftware";
     private static final String SOFTWARE = PAGE + "main.app.AppGroupFragment";
     private static boolean attempted;
+    private static final java.util.Set<Method> navigationMethods = new java.util.HashSet<>();
 
     private StorePurificationHooks() {}
     private static boolean enabled(String option) { return readBool("store_" + option, false); }
@@ -95,6 +96,16 @@ public final class StorePurificationHooks {
         hook(cl, PAGE + "struct.TabDataPresenter", "ރ", false, p -> {
             if (tabsFiltered()) p.setResult(filterTabs(p.getResult()));
         });
+        hook(cl, PAGE + "struct.TabDataPresenter", "ނ", false, p -> installNavigation(p.getResult()));
+        try {
+            XposedBridge.hookAllConstructors(Class.forName(PAGE + "struct.TabDataPresenter", false, cl),
+                    new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam p) {
+                            if (!p.hasThrowable()) try { installNavigation(call(p.thisObject, "ނ")); }
+                            catch (Throwable error) { log("Store navigation initialization: " + error); }
+                        }
+                    });
+        } catch (Throwable error) { log("Store navigation presenter unavailable: " + error); }
 
         // o9b is the actual tab navigation data manager. Filter every cache/network refresh here.
         hook(cl, "a.a.a.o9b", "m36690", true, p -> {
@@ -180,6 +191,24 @@ public final class StorePurificationHooks {
             }
         } catch (Throwable error) { log("Store recommendation response lookup: " + error); }
         return null;
+    }
+
+    private static synchronized void installNavigation(Object navigation) {
+        if (navigation == null) return;
+        // Resolve the real navigation implementation from the presenter. Its obfuscated
+        // class and method names change across store releases and cache/network paths.
+        for (Method method : navigation.getClass().getMethods()) {
+            if (method.getReturnType() != void.class || method.getParameterCount() != 1
+                    || method.getParameterTypes()[0] != List.class || !navigationMethods.add(method)) continue;
+            XposedBridge.hookMethod(method, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    if (!tabsFiltered() || !(p.args[0] instanceof List<?> tabs) || tabs.isEmpty()) return;
+                    if (!tabs.get(0).getClass().getName().equals("com.heytap.card.main.api.model.TabDto")) return;
+                    try { p.args[0] = visibleTabs(tabs); }
+                    catch (Throwable error) { log("Store navigation filter: " + error); }
+                }
+            });
+        }
     }
 
     private static void installStyles(ClassLoader cl) {
@@ -287,7 +316,10 @@ public final class StorePurificationHooks {
         final int mask;
         final List<?> source;
         final Object copy;
-        TabSnapshot(int mask, List<?> source, Object copy) { this.mask = mask; this.source = source; this.copy = copy; }
+        final int selected;
+        TabSnapshot(int mask, List<?> source, Object copy, int selected) {
+            this.mask = mask; this.source = new ArrayList<>(source); this.copy = copy; this.selected = selected;
+        }
     }
 
     private static List<?> visibleTabs(List<?> tabs) throws Throwable {
@@ -322,16 +354,17 @@ public final class StorePurificationHooks {
         int mask = (enabled("hide_featured") ? 1 : 0) | (enabled("hide_games") ? 2 : 0)
                 | (enabled("hide_rank") ? 4 : 0) | (enabled("empty_software") ? 8 : 0);
         Object state = XposedHelpers.getAdditionalInstanceField(original, VISIBLE_TABS);
+        int selected = (Integer) call(original, "getDefaultSelected");
         // Fragment, navigation and pager must share one visible structure for deep-link selection.
-        if (state instanceof TabSnapshot saved && saved.mask == mask && saved.source == tabs) return saved.copy;
+        if (state instanceof TabSnapshot saved && saved.mask == mask && saved.source.equals(tabs)
+                && saved.selected == selected) return saved.copy;
         List<?> kept = visibleTabs(tabs);
         if (kept == tabs) return original;
-        int selected = (Integer) call(original, "getDefaultSelected");
         Object selectedTab = selected >= 0 && selected < tabs.size() ? tabs.get(selected) : null;
         Object copy = copyDto(original);
         call(copy, "setTabDtoList", kept);
         call(copy, "setDefaultSelected", Math.max(0, kept.indexOf(selectedTab)));
-        XposedHelpers.setAdditionalInstanceField(original, VISIBLE_TABS, new TabSnapshot(mask, tabs, copy));
+        XposedHelpers.setAdditionalInstanceField(original, VISIBLE_TABS, new TabSnapshot(mask, tabs, copy, selected));
         return copy;
     }
 

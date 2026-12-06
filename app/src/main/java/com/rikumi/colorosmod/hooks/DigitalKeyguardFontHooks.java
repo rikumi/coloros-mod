@@ -33,6 +33,7 @@ final class DigitalKeyguardFontHooks {
     }
 
     private static void prepareText(TextView text) {
+        if (KeyguardClockFontHooks.privateGlyphs(text.getText())) return;
         fontPadding.putIfAbsent(text, text.getIncludeFontPadding());
         if (text.getIncludeFontPadding()) text.setIncludeFontPadding(false);
         CharSequence styled = glyphText(text, text.getText());
@@ -63,6 +64,7 @@ final class DigitalKeyguardFontHooks {
                         @Override protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
                             if (!active) return;
                             View view = (View) p.thisObject;
+                            if (view instanceof TextView text && KeyguardClockFontHooks.privateGlyphs(text.getText())) return;
                             View clock = clockHost(view);
                             if (clock == null || !KeyguardClockFontHooks.defaultTheme(clock)) return;
                             int family = Math.max(0, Math.min(5, readIntCached("keyguard_clock_font", 1)));
@@ -77,7 +79,7 @@ final class DigitalKeyguardFontHooks {
                     });
                 }
             }
-            hosts.put(host, true);
+            hosts.put(host, false);
             refreshHost(host);
         } catch (Throwable error) { log("digital keyguard font hook failed: " + error); }
     }
@@ -90,6 +92,10 @@ final class DigitalKeyguardFontHooks {
     }
 
     private static void refreshHost(View host) {
+        boolean customize = active && KeyguardClockFontHooks.customized();
+        boolean wasCustomized = Boolean.TRUE.equals(hosts.get(host));
+        if (!customize && !wasCustomized) return;
+        hosts.put(host, customize);
         // Capture before the native setter changes both visible and animation digits.
         for (Object digit : (Iterable<?>) XposedHelpers.callMethod(host, "getDigitalTimeViews"))
             for (String getter : new String[]{"getVisibleTextView", "getInVisibleTextView"})
@@ -100,14 +106,14 @@ final class DigitalKeyguardFontHooks {
         // Drop a native typeface retained only for animation measurement.
         XposedHelpers.callMethod(host, "setFixedFontStyle",
                 XposedHelpers.getIntField(host, "appliedFontWeight"), XposedHelpers.getIntField(host, "appliedFontHeight"), true);
-        if (active && KeyguardClockFontHooks.defaultTheme(host))
+        if (customize && KeyguardClockFontHooks.defaultTheme(host))
             XposedHelpers.callMethod(host, "applyFontFeatureSettings", readBoolCached("keyguard_clock_monospace", true));
         for (Object digit : (Iterable<?>) XposedHelpers.callMethod(host, "getDigitalTimeViews")) {
             for (String getter : new String[]{"getVisibleTextView", "getInVisibleTextView"}) {
                 Object child = XposedHelpers.callMethod(digit, getter);
                 if (!(child instanceof TextView text)) continue;
                 int family = readIntCached("keyguard_clock_font", 1);
-                if (active && family > 0 && KeyguardClockFontHooks.defaultTheme(host)) {
+                if (customize && family > 0 && KeyguardClockFontHooks.defaultTheme(host)) {
                     prepareText(text);
                 } else {
                     Boolean padding = fontPadding.remove(text);
@@ -115,6 +121,8 @@ final class DigitalKeyguardFontHooks {
                         text.setIncludeFontPadding(padding);
                         removeGlyphSpans(text);
                     }
+                    if (!customize && fontFeatures.containsKey(text))
+                        text.setFontFeatureSettings(fontFeatures.get(text));
                 }
             }
         }

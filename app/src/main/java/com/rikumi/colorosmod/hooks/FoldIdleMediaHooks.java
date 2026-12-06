@@ -27,6 +27,7 @@ public final class FoldIdleMediaHooks {
     private static final String MEDIA_VIEW = "com.oplus.systemui.qs.media.OplusQsBaseMediaPanelView";
     private static final String MEDIA_MODEL = "com.oplus.systemui.plugins.qs.customize.view.viewholder.MediaViewModel";
     private static final WeakHashMap<ViewGroup, Host> hosts = new WeakHashMap<>();
+    private static final java.util.Map<Class<?>, java.util.Optional<java.lang.reflect.AccessibleObject>> recyclerAccess = new WeakHashMap<>();
     private static final WeakHashMap<Object, Boolean> compactHolders = new WeakHashMap<>();
     private static final WeakHashMap<View, Boolean> mediaPlaying = new WeakHashMap<>();
     private static final WeakHashMap<View, Integer[]> legacyMediaVisibility = new WeakHashMap<>();
@@ -82,7 +83,7 @@ public final class FoldIdleMediaHooks {
             XposedHelpers.findAndHookMethod(layout, "onMeasure", recycler, state, int.class, int.class, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     if (p.hasThrowable()) return;
-                    ViewGroup root = (ViewGroup) XposedHelpers.callMethod(p.thisObject, "getRecyclerView");
+                    ViewGroup root = recyclerView(p.thisObject);
                     Host host = hosts.get(root);
                     if (host == null || host.displayedRows < 0 || !is(root, "personal_tiles_container")) return;
                     Object config = host.config();
@@ -98,7 +99,7 @@ public final class FoldIdleMediaHooks {
             Class<?> span = XposedHelpers.findClass("com.oplusos.systemui.common.model.SpanSize", pkg.classLoader);
             XposedHelpers.findAndHookMethod(layout, "getItemRect", locClass, span, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
-                    ViewGroup root = (ViewGroup) XposedHelpers.callMethod(p.thisObject, "getRecyclerView");
+                    ViewGroup root = recyclerView(p.thisObject);
                     Host host = hosts.get(root);
                     if (host == null || host.displayedLocs == null || !(p.getResult() instanceof Rect rect)) return;
                     // 两个磁贴可共享原生格坐标，按坐标对象身份分别取得左右半格。
@@ -263,8 +264,30 @@ public final class FoldIdleMediaHooks {
         }
     }
     private static void register(Object manager) {
-        ViewGroup root = (ViewGroup) XposedHelpers.callMethod(manager, "getRecyclerView");
-        register(manager, root);
+        register(manager, recyclerView(manager));
+    }
+    private static ViewGroup recyclerView(Object manager) {
+        java.util.Optional<java.lang.reflect.AccessibleObject> access = recyclerAccess.computeIfAbsent(manager.getClass(), type -> {
+            try {
+                return java.util.Optional.of(XposedHelpers.findMethodBestMatch(type, "getRecyclerView"));
+            } catch (NoSuchMethodError absent) {
+                try { return java.util.Optional.of(XposedHelpers.findField(type, "mRecyclerView")); }
+                catch (NoSuchFieldError unsupported) {
+                    log("idle media RecyclerView access unavailable: " + type.getName());
+                    return java.util.Optional.empty();
+                }
+            }
+        });
+        if (access.isEmpty()) return null;
+        try {
+            Object member = access.get();
+            Object root = member instanceof java.lang.reflect.Method method ? method.invoke(manager)
+                    : ((java.lang.reflect.Field) member).get(manager);
+            return root instanceof ViewGroup view ? view : null;
+        } catch (ReflectiveOperationException error) {
+            log("idle media RecyclerView access failed: " + error);
+            return null;
+        }
     }
     private static void register(Object manager, ViewGroup root) {
         if (root == null || !(is(root, "personal_tiles_container") || is(root, "other_tiles_container"))) return;
@@ -433,7 +456,7 @@ public final class FoldIdleMediaHooks {
     public static void cleanupForHotReload() {
         handler.removeCallbacksAndMessages(null); queued = false; polling = false;
         for (ViewGroup root : new ArrayList<>(hosts.keySet())) root.removeOnAttachStateChangeListener(attachListener);
-        restoreAll(); hosts.clear(); mediaPlaying.clear(); compactHolders.clear();
+        restoreAll(); hosts.clear(); mediaPlaying.clear(); compactHolders.clear(); recyclerAccess.clear();
         for (View panel : new ArrayList<>(legacyMediaVisibility.keySet())) restoreLegacyMediaVisibility(panel);
         legacyMediaVisibility.clear(); legacyMediaControls = false;
     }

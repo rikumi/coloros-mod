@@ -44,8 +44,8 @@ android {
         externalNativeBuild {
             cmake { arguments '-DANDROID_STL=c++_static' }
         }
-        versionCode 10709
-        versionName '1.7.9'
+        versionCode 10710
+        versionName '1.7.10'
     }
 
     signingConfigs {

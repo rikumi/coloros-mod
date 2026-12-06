@@ -13,7 +13,7 @@ import com.rikumi.colorosmod.xposed.XposedHelpers;
 import static com.rikumi.colorosmod.XposedInit.log;
 
 final class MonochromeIconGeometryHooks {
-    private static final WeakHashMap<View, Boolean> widths = new WeakHashMap<>();
+    private static final WeakHashMap<View, Integer> widths = new WeakHashMap<>();
 
     static void hook(XC_LoadPackage.LoadPackageParam lp) {
         try {
@@ -40,13 +40,13 @@ final class MonochromeIconGeometryHooks {
                             for (int i = 0; i < container.getChildCount(); i++) {
                                 View icon = container.getChildAt(i);
                                 if (!icon.getClass().getName().equals("com.android.systemui.statusbar.StatusBarIconView")) continue;
-                                int baseline = nativeWidth(icon);
-                                if (baseline <= 0 || icon.getLayoutParams() == null) continue;
+                                if (icon.getLayoutParams() == null) continue;
                                 boolean enlarged = MonochromeNotificationHooks.enlargedIcon(icon);
-                                widths.put(icon, Boolean.TRUE);
-                                int target = enlarged ? cellWidth(icon) : baseline;
-                                setWidth(icon, target);
-                                XposedHelpers.callMethod(icon, "maybeUpdateIconScaleDimens");
+                                if (!enlarged && !widths.containsKey(icon)) continue;
+                                if (enlarged) widths.putIfAbsent(icon, icon.getLayoutParams().width);
+                                int target = enlarged ? cellWidth(icon) : widths.remove(icon);
+                                if (setWidth(icon, target))
+                                    XposedHelpers.callMethod(icon, "maybeUpdateIconScaleDimens");
                             }
                         }
                     });
@@ -100,20 +100,20 @@ final class MonochromeIconGeometryHooks {
                 + 2 * (margin == 0 ? 0 : resources.getDimensionPixelSize(margin));
     }
 
-    private static void setWidth(View icon, int width) {
+    private static boolean setWidth(View icon, int width) {
         ViewGroup.LayoutParams current = icon.getLayoutParams();
-        if (current == null || current.width == width) return;
+        if (current == null || current.width == width) return false;
 
         FrameLayout.LayoutParams own = current instanceof FrameLayout.LayoutParams frame
                 ? new FrameLayout.LayoutParams(frame) : new FrameLayout.LayoutParams(current);
         own.width = width;
         icon.setLayoutParams(own);
+        return true;
     }
 
     static void cleanup() {
         for (View icon : widths.keySet()) {
-            int baseline = nativeWidth(icon);
-            if (baseline > 0) setWidth(icon, baseline);
+            setWidth(icon, widths.get(icon));
             XposedHelpers.callMethod(icon, "maybeUpdateIconScaleDimens");
         }
         widths.clear();

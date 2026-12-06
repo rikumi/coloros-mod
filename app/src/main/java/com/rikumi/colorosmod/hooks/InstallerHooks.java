@@ -12,6 +12,7 @@ import android.widget.RelativeLayout;
 import com.rikumi.colorosmod.xposed.XC_LoadPackage;
 import com.rikumi.colorosmod.xposed.XC_MethodHook;
 import com.rikumi.colorosmod.xposed.XposedHelpers;
+import com.rikumi.colorosmod.xposed.XposedBridge;
 
 public final class InstallerHooks {
     public static final String DISABLE_SCAN = "installer_disable_virus_scan";
@@ -21,7 +22,7 @@ public final class InstallerHooks {
     private static final java.util.Set<String> SUGGESTIONS = java.util.Set.of(
             "suggest_A_scroll_layout", "install_done_suggest_A", "install_done_suggest_A_title",
             "install_done_suggest_B", "install_done_suggest_C");
-    private static final java.util.Set<String> SCAN_VIEWS = java.util.Set.of("scan_area", "virus_area");
+    private static final java.util.Set<String> SCAN_VIEWS = java.util.Set.of("scan_area", "virus_area", "virus_scan_panel");
 
     public static void hook(XC_LoadPackage.LoadPackageParam lp) {
         try {
@@ -35,6 +36,15 @@ public final class InstallerHooks {
                         }
                     });
         } catch (Throwable error) { log("installer scan hook failed: " + error); }
+        // The legacy Activity can have the static intent resolver inlined by dex2oat.
+        // Deoptimize its actual scan callers so the resolver hook also runs there.
+        Class<?> first = XposedHelpers.findClassIfExists(FIRST, lp.classLoader);
+        if (first != null) for (java.lang.reflect.Method method : first.getDeclaredMethods()) {
+            if (method.getName().equals("Y1") || method.getName().equals("Y2")) {
+                try { XposedBridge.deoptimize(method); }
+                catch (Throwable error) { log("installer scan caller deoptimization failed: " + error); }
+            }
+        }
         try {
             // Completion Handler callbacks can reveal these sections after initial layout.
             XposedHelpers.findAndHookMethod(View.class, "setVisibility", int.class, new XC_MethodHook() {

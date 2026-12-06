@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_backup">Settings backup</string>
+    <string name="settings_export">Export settings</string>
+    <string name="settings_import">Import settings</string>
+    <string name="settings_backup_success">Completed</string>
+    <string name="settings_backup_failed">Operation failed: %1$s</string>
+</resources>

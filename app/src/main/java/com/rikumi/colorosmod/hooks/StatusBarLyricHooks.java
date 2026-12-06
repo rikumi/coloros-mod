@@ -1067,8 +1067,9 @@ public final class StatusBarLyricHooks {
 
     private static void syncLyricTextColor() {
         View clock = sClockView;
-        if (!(clock instanceof TextView)) return;
-        ColorStateList colors = ((TextView) clock).getTextColors();
+        ColorStateList colors = FluidCloudLyricHooks.isHosting(sLyricView)
+                ? ColorStateList.valueOf(Color.WHITE)
+                : clock instanceof TextView text ? text.getTextColors() : null;
         if (colors == null) return;
         // tick 每 250ms 也会调一次, 先比对再赋值, 避免无谓的 invalidate。
         if (sOutgoingView != null && !colors.equals(sOutgoingView.getTextColors())) {
