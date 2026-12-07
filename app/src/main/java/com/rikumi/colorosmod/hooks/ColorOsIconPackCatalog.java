@@ -198,6 +198,22 @@ final class ColorOsIconPackCatalog {
         return result;
     }
 
+    Bitmap maskBitmap(Context ctx, Bitmap base, int size, boolean mask) throws Exception {
+        if (mask) {
+            String current = android.provider.Settings.System.getString(ctx.getContentResolver(), "icon_pack_name");
+            if (current != null && !current.isBlank()) {
+                try {
+                    Bitmap result = ColorOsCurrentIconMask.apply(ctx, base, size, current);
+                    result.setDensity(ctx.getResources().getDisplayMetrics().densityDpi);
+                    return result;
+                } catch (PackageManager.NameNotFoundException | Resources.NotFoundException absent) {
+                    // Fall back to the live system shape, as for catalog icons.
+                }
+            }
+        }
+        return ColorOsSystemIconShape.apply(ctx, base, size);
+    }
+
     static Bitmap render(Drawable drawable, int size) {
         Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         int width = Math.max(1, drawable.getIntrinsicWidth()), height = Math.max(1, drawable.getIntrinsicHeight());

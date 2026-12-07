@@ -26,6 +26,7 @@ final class LauncherIconEditHooks {
         // Resolve stable fields first, before installing any callbacks.
         for (String field : new String[]{"mChangeIconClickListener", "mPreviewImage", "mDialogView",
                 "mPreviewDrawable", "mNeedRemoveFile", "mLastIconChooseResult"}) XposedHelpers.findField(panel, field);
+        LauncherIconFileChooser.hook(lp);
         active = true;
         XC_MethodHook bind = new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam p) {
@@ -108,7 +109,13 @@ final class LauncherIconEditHooks {
                 // Keep the native edit dialog open underneath. Back simply cancels picking.
                 Context pageContext = (Context) XposedHelpers.callMethod(host, "requireContext");
                 picker = new LauncherIconEditor(pageContext, new ColorOsIconPackCatalog(),
-                        (message, error) -> log(message + ": " + error));
+                        (message, error) -> log(message + ": " + error), new LauncherIconEditor.FileChooser() {
+                            @Override public void choose(java.util.function.Consumer<android.net.Uri> result) {
+                                android.app.Activity activity = (android.app.Activity) XposedHelpers.callMethod(host, "requireActivity");
+                                LauncherIconFileChooser.open(activity, this, result);
+                            }
+                            @Override public void cancel() { LauncherIconFileChooser.cancel(this); }
+                        });
                 picker.show(pkg + "/" + component, result.getString("chosse_icon_pack_name"), (pack, entry, bitmap) -> {
                     Object current = panel.get();
                     if (!enabled() || current == null || !dialog.isShowing()) return;
@@ -160,6 +167,7 @@ final class LauncherIconEditHooks {
     }
     static void cleanup() {
         active = false;
+        LauncherIconFileChooser.cleanup();
         MAIN.removeCallbacksAndMessages(null);
         MAIN.post(() -> {
             for (java.lang.ref.WeakReference<PickerClick> ref : new ArrayList<>(PANELS.values())) {

@@ -47,3 +47,4 @@ app/build
 !/scripts/MonetBlackPaletteTest.java
 !/scripts/SystemThemeIconFilesTest.java
 !/scripts/LauncherIconPackCatalogTest.java
+!/scripts/SystemAccentColorsTest.java

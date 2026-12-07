@@ -12,4 +12,6 @@
     <string name="ui_launcher_icon_edit">最佳化桌面圖示編輯功能</string>
     <string name="icon_editor_system_theme">系統預設主題</string>
     <string name="icon_editor_original">原始自適應圖示</string>
+    <string name="icon_editor_choose_file">選擇檔案</string>
+    <string name="icon_editor_file_advice">建議選擇方形圖示檔案</string>
 </resources>

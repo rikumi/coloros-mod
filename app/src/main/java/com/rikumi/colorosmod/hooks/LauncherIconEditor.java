@@ -36,9 +36,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 
 final class LauncherIconEditor {
+    interface FileChooser {
+        void choose(java.util.function.Consumer<android.net.Uri> result);
+        void cancel();
+    }
     interface Selection { void select(String pack, String drawable, Bitmap bitmap); }
     private final Context ctx;
     private final ColorOsIconPackCatalog catalog;
+    private final FileChooser files;
     private final BiConsumer<String, Throwable> log;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
@@ -50,8 +55,8 @@ final class LauncherIconEditor {
     private boolean closed;
     private final LauncherIconEditorContour contours = new LauncherIconEditorContour();
 
-    LauncherIconEditor(Context ctx, ColorOsIconPackCatalog catalog, BiConsumer<String, Throwable> log) {
-        this.ctx = ctx; this.catalog = catalog; this.log = log;
+    LauncherIconEditor(Context ctx, ColorOsIconPackCatalog catalog, BiConsumer<String, Throwable> log, FileChooser files) {
+        this.ctx = ctx; this.catalog = catalog; this.log = log; this.files = files;
         boolean dark = (ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
         background = dark ? Color.BLACK : Color.WHITE;
@@ -76,7 +81,7 @@ final class LauncherIconEditor {
         });
     }
 
-    private void picker(List<ColorOsIconPackCatalog.Pack> available, String applicationComponent, String previousPack, Selection selection) throws ReflectiveOperationException {
+    private void picker(List<ColorOsIconPackCatalog.Pack> available, String applicationComponent, String previousPack, Selection selection) throws ReflectiveOperationException, android.content.pm.PackageManager.NameNotFoundException {
         Dialog dialog = new Dialog(ctx);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout root = column();
@@ -135,6 +140,53 @@ final class LauncherIconEditor {
         applyMask.setGravity(Gravity.CENTER_VERTICAL);
         applyMask.setPaddingRelative(0, dp(6), 0, dp(6));
         ((Checkable) applyMask).setChecked(true);
+        android.view.Menu menu = (android.view.Menu) XposedHelpers.callMethod(toolbar, "getMenu");
+        android.view.MenuItem importFile = menu.add(android.view.Menu.NONE, 0x434946, android.view.Menu.NONE,
+                string(com.rikumi.colorosmod.R.string.icon_editor_choose_file));
+        android.graphics.drawable.Drawable folder = ctx.createPackageContext("com.rikumi.colorosmod", 0)
+                .getDrawable(com.rikumi.colorosmod.R.drawable.icon_editor_coui_folder).mutate();
+        folder.setTint(foreground);
+        importFile.setIcon(folder);
+        importFile.setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS);
+        importFile.setOnMenuItemClickListener(item -> {
+            if (closed) return true;
+            Toast.makeText(ctx, string(com.rikumi.colorosmod.R.string.icon_editor_file_advice), Toast.LENGTH_SHORT).show();
+            importFile.setEnabled(false);
+            try {
+                files.choose(uri -> {
+                    if (closed) return;
+                    if (uri == null) { importFile.setEnabled(true); return; }
+                    boolean mask = ((Checkable) applyMask).isChecked();
+                    worker.execute(() -> {
+                        try {
+                            Bitmap decoded = android.graphics.ImageDecoder.decodeBitmap(
+                                    android.graphics.ImageDecoder.createSource(ctx.getContentResolver(), uri), (decoder, info, source) -> {
+                                        decoder.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
+                                        int width = info.getSize().getWidth(), height = info.getSize().getHeight();
+                                        float scale = Math.min(1f, 512f / Math.max(width, height));
+                                        decoder.setTargetSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
+                                    });
+                            int size = Math.min(512, Math.max(256, dp(96)));
+                            Bitmap square = ColorOsIconPackCatalog.render(new android.graphics.drawable.BitmapDrawable(ctx.getResources(), decoded), size);
+                            square.setDensity(ctx.getResources().getDisplayMetrics().densityDpi);
+                            Bitmap bitmap = catalog.maskBitmap(ctx, square, size, mask);
+                            main.post(() -> {
+                                if (closed || !dialog.isShowing()) return;
+                                selection.select("coloros-file-icon", "selected-file", bitmap);
+                                dialog.dismiss();
+                            });
+                        } catch (Exception error) {
+                            main.post(() -> { if (!closed) importFile.setEnabled(true); });
+                            error(string(com.rikumi.colorosmod.R.string.icon_editor_load_error), error);
+                        }
+                    });
+                });
+            } catch (Exception error) {
+                importFile.setEnabled(true);
+                error(string(com.rikumi.colorosmod.R.string.icon_editor_open_error), error);
+            }
+            return true;
+        });
         LinearLayout.LayoutParams maskParams = new LinearLayout.LayoutParams(-2, -2);
         maskParams.setMarginStart(dp(8));
         packRow.addView(applyMask, maskParams);
@@ -429,6 +481,7 @@ final class LauncherIconEditor {
     void dismiss() {
         if (closed) return;
         closed = true;
+        files.cancel();
         if (packPopup != null) { packPopup.dismiss(); packPopup = null; }
         if (activePicker != null) activePicker.dismiss();
         main.removeCallbacksAndMessages(null);

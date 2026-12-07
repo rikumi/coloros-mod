@@ -12,4 +12,6 @@
     <string name="ui_launcher_icon_edit">Improve launcher icon editing</string>
     <string name="icon_editor_system_theme">System default theme</string>
     <string name="icon_editor_original">Original adaptive icon</string>
+    <string name="icon_editor_choose_file">Choose file</string>
+    <string name="icon_editor_file_advice">Square icon files are recommended</string>
 </resources>

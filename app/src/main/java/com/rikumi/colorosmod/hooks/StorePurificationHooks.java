@@ -134,10 +134,24 @@ public final class StorePurificationHooks {
                 }, "java.util.List");
             }
         }
-        hook(cl, MARKET + "search.core.recommend.a", "getNextRecommendInfo", true,
-                p -> { if (enabled("clean_search")) p.setResult(null); }, "int");
-        hook(cl, MARKET + "search.core.recommend.a", "getRecommendWordSize", true,
-                p -> { if (enabled("clean_search")) p.setResult(0); });
+        for (String provider : new String[]{"search.core.recommend.a", "search.core.recommend.b"}) {
+            Class<?> type = XposedHelpers.findClassIfExists(MARKET + provider, cl);
+            if (type == null) continue;
+            for (Method method : type.getDeclaredMethods()) {
+                String name = method.getName();
+                if (Modifier.isAbstract(method.getModifiers())) continue;
+                if (!(name.equals("getNextRecommendInfo") || name.equals("getRecommendWordSize")
+                        || name.equals("findCurrentRecommendWord") || name.equals("isValidRecommendWord"))) continue;
+                XposedBridge.hookMethod(method, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam p) {
+                        if (!enabled("clean_search")) return;
+                        if (method.getReturnType() == int.class) p.setResult(0);
+                        else if (method.getReturnType() == boolean.class) p.setResult(false);
+                        else p.setResult(null);
+                    }
+                });
+            }
+        }
 
         // The final Mine render receives both online and cached results.
         hook(cl, MARKET + "mine.MineFragment", "ࢯ", true, p -> {

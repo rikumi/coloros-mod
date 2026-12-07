@@ -176,15 +176,16 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(
                 LocalNavigationEventDispatcherOwner provides navigationEventOwner,
             ) {
+                val accent = rememberColorOSAccent(context)
                 COUITheme(
-                    controller = remember {
+                    controller = remember(accent) {
                         ThemeController(
                             colorSchemeMode = ColorSchemeMode.System,
                             lightColors = lightColorScheme(
-                                primary = colorOSAccentColor(context, 0xFF00B4D8)
+                                primary = accent
                             ),
                             darkColors = darkColorScheme(
-                                primary = colorOSAccentColor(context, 0xFF00B4D8)
+                                primary = accent
                             ),
                         )
                     },
@@ -1868,32 +1869,45 @@ private fun softRebootSystem(ctx: Context) {
     })
 }
 
-internal fun colorOSAccentColor(context: Context, fallback: Long): Color {
-    return try {
-        // 首选: SystemUI 计算并缓存的 ColorOS 主题色。
-        val accent = Settings.Secure.getString(context.contentResolver, "sysui_type_accent_color")
-        val hex = when {
-            !accent.isNullOrBlank() -> accent
-            else -> colorOSMonetAccent(context)
+@Composable
+private fun rememberColorOSAccent(context: Context): Color {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val configuration = LocalConfiguration.current
+    var accent by remember(context) { mutableStateOf(colorOSAccentColor(context, 0xFF00B4D8)) }
+    androidx.compose.runtime.DisposableEffect(context, lifecycleOwner, configuration) {
+        fun refresh() { accent = colorOSAccentColor(context, 0xFF00B4D8) }
+        val observer = object : android.database.ContentObserver(Handler(context.mainLooper)) {
+            override fun onChange(selfChange: Boolean) = refresh()
         }
-        if (hex.isNullOrBlank()) Color(fallback) else Color(android.graphics.Color.parseColor(hex))
-    } catch (t: Throwable) {
-        Color(fallback)
+        for (key in arrayOf("sysui_type_accent_color", "theme_customization_overlay_packages")) {
+            runCatching { context.contentResolver.registerContentObserver(Settings.Secure.getUriFor(key), false, observer) }
+        }
+        val lifecycleObserver = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) refresh()
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        refresh()
+        onDispose {
+            context.contentResolver.unregisterContentObserver(observer)
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+        }
     }
+    return accent
 }
 
-private fun colorOSMonetAccent(context: Context): String? {
-    return try {
-        val raw = Settings.Secure.getString(context.contentResolver, "theme_customization_overlay_packages")
-            ?: return null
-        val json = JSONObject(raw)
-        // 优先 accent_color, 其次 system_palette; 二者均是无 "#" 前缀的 hex。
-        val value = json.optString("android.theme.customization.accent_color")
-            .ifEmpty { json.optString("android.theme.customization.system_palette") }
-        if (value.isBlank()) null else "#" + value.trimStart('#')
-    } catch (t: Throwable) {
-        null
+internal fun colorOSAccentColor(context: Context, fallback: Long): Color {
+    // A restricted vendor setting must not prevent the public palette/resource fallback.
+    val cached = runCatching {
+        Settings.Secure.getString(context.contentResolver, "sysui_type_accent_color")
+    }.getOrNull()
+    SystemAccentColors.parse(cached)?.let { return Color(it) }
+    val palette = runCatching {
+        JSONObject(Settings.Secure.getString(context.contentResolver, "theme_customization_overlay_packages") ?: "{}")
+    }.getOrNull()
+    for (key in arrayOf("android.theme.customization.accent_color", "android.theme.customization.system_palette")) {
+        SystemAccentColors.parse(palette?.optString(key))?.let { return Color(it) }
     }
+    return runCatching { Color(context.getColor(android.R.color.system_accent1_500)) }.getOrElse { Color(fallback) }
 }
 
 internal fun runRoot(command: String): String? {
