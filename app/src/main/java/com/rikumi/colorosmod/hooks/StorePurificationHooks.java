@@ -113,6 +113,17 @@ public final class StorePurificationHooks {
         }, "java.util.List");
         tagPresenter(cl, PAGE + "main.home.HomeChosenCardAdapterPresenter", "home");
         tagPresenter(cl, MARKET + "search.core.fragment.home.SearchHomeCardAdapterPresenter", "search");
+        try {
+            Class<?> results = Class.forName(MARKET + "search.core.fragment.result.child.SearchResultChildFragment", false, cl);
+            for (Method factory : results.getDeclaredMethods()) {
+                if (!factory.getReturnType().getName().equals("com.heytap.card.api.listener.CardApiRecycleViewAdapter")) continue;
+                XposedBridge.hookMethod(factory, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        if (!p.hasThrowable()) tag(p.getResult(), "search_result");
+                    }
+                });
+            }
+        } catch (Throwable error) { log("Store search-result adapter lookup: " + error); }
         hook(cl, PAGE + "base.CardFragment", "ຑ", false, p -> {
             String type = p.thisObject.getClass().getName();
             if (type.equals(PAGE + "main.home.HomeChildCardFragment")) {
@@ -126,11 +137,20 @@ public final class StorePurificationHooks {
         // These are concrete adapters; the API adapter's methods are abstract.
         for (String adapter : new String[]{"com.nearme.cards.adapter.RecyclerViewCardAdapter",
                 "com.heytap.card.api.listener.CardApiRecyclerViewAdapterProxy"}) {
+            hook(cl, adapter, "setPageEntity", true, p -> {
+                if (p.args[0] != null && "SEARCH_PAGE".equals(String.valueOf(call(p.args[0], "getExtPageType"))))
+                    tag(p.thisObject, "search_result");
+            }, "com.heytap.card.api.data.PageEntity");
+            hook(cl, adapter, "setExtPageType", true, p -> {
+                if ("SEARCH_PAGE".equals(String.valueOf(p.args[0]))) tag(p.thisObject, "search_result");
+            }, "com.heytap.card.api.constants.CardApiConstants$ExtPageType");
             for (String method : new String[]{"setDatas", "addDataAndNotifyChanged"}) {
                 hook(cl, adapter, method, true, p -> {
                     Object kind = XposedHelpers.getAdditionalInstanceField(p.thisObject, ADAPTER_KIND);
                     if ("home".equals(kind) && enabled("empty_home")) p.args[0] = new ArrayList<>();
                     else if ("search".equals(kind) && enabled("clean_search")) p.args[0] = historyOnly(list(p.args[0]));
+                    else if ("search_result".equals(kind) && enabled("clean_search") && p.args[0] instanceof List<?> cards)
+                        p.args[0] = StoreSearchResultFilter.filter(cards);
                 }, "java.util.List");
             }
         }

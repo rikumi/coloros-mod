@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="store_group">軟件商店淨化</string>
+    <string name="store_group">軟件商店</string>
     <string name="store_block_splash">封鎖開屏廣告</string>
     <string name="store_hide_featured">移除首頁 Tab</string>
     <string name="store_hide_games">移除遊戲 Tab</string>

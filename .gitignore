@@ -48,3 +48,4 @@ app/build
 !/scripts/SystemThemeIconFilesTest.java
 !/scripts/LauncherIconPackCatalogTest.java
 !/scripts/SystemAccentColorsTest.java
+!/scripts/StoreSearchResultFilterTest.java

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="store_group">App Market purification</string>
+    <string name="store_group">App Market</string>
     <string name="store_block_splash">Block splash ads</string>
     <string name="store_hide_featured">Hide Home tab</string>
     <string name="store_hide_games">Hide Games tab</string>

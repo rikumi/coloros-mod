@@ -511,7 +511,6 @@ private val PURIFICATION: List<SettingsItem> = listOf(
     SwitchItem("store_hide_update_recommendations", R.string.store_hide_update_recommendations),
     SwitchItem("store_clean_search", R.string.store_clean_search),
     GroupTitleItem(R.string.weather_group_weather),
-    SwitchItem("weather_horizontal_forecast", R.string.weather_horizontal_forecast),
     SwitchItem("weather_hide_air_quality", R.string.weather_hide_air_quality),
     SwitchItem("weather_hide_sun", R.string.weather_hide_sun),
     SwitchItem("weather_hide_cctv", R.string.weather_hide_cctv),
@@ -1049,11 +1048,13 @@ private fun HomeScreen(
 private fun CategoryMasterToggle(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    developerConfirmedSubtitle: String? = null,
 ) {
     SettingsMasterToggle(
         checked = checked,
         title = androidx.compose.ui.res.stringResource(if (checked) CATEGORY_MASTER_TITLE_ON else MASTER_TITLE_OFF),
         onCheckedChange = onCheckedChange,
+        developerConfirmedSubtitle = developerConfirmedSubtitle,
     )
 }
 
@@ -1124,6 +1125,8 @@ private fun CategoryScreen(
                     CategoryMasterToggle(
                         checked = masterChecked,
                         onCheckedChange = onMasterChange,
+                        developerConfirmedSubtitle = if (category.id == "purification")
+                            ctx.getString(R.string.purification_master_subtitle) else null,
                     )
                 }
             }
