@@ -60,6 +60,7 @@ public final class LauncherHooks {
         LauncherIconAppearanceHooks.onSettingsSnapshotPublished(settings);
         LauncherIconPackFallbackHooks.onSettingsSnapshotPublished(settings);
         LauncherIconContourHooks.onSettingsSnapshotPublished(settings);
+        LauncherIconEditHooks.onSettingsSnapshotPublished(settings);
         LauncherWidgetContourHooks.onSettingsSnapshotPublished(settings);
         FolderGridHooks.onSettingsSnapshotPublished(settings);
         LauncherPopupBrightnessHooks.refresh();
@@ -753,6 +754,7 @@ public final class LauncherHooks {
         LauncherIdleRefresh.cleanup();
         LauncherIconClarityHooks.cleanup();
         LauncherIconPackFallbackHooks.cleanup();
+        LauncherIconEditHooks.cleanup();
         LauncherIconContourHooks.cleanup();
         LauncherWidgetContourHooks.cleanup();
         DrawerInstallTimeHooks.cleanupForHotReload();
@@ -955,6 +957,8 @@ public final class LauncherHooks {
 
     public static void hookLauncher(final XC_LoadPackage.LoadPackageParam lpparam) {
         log(">>> matched launcher, classLoader=" + lpparam.classLoader);
+        try { LauncherIconEditHooks.hook(lpparam); }
+        catch (Throwable error) { LauncherIconEditHooks.cleanup(); log("launcher icon editing unavailable: " + error); }
         try { LauncherIconContourHooks.hook(lpparam); }
         catch (Throwable error) { log("launcher icon contour unavailable: " + error); }
         try { LauncherWidgetContourHooks.hook(lpparam); }

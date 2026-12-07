@@ -45,3 +45,5 @@ app/build
 !/scripts/check-font-app-mounts.py
 !/scripts/RemoteZipFontTest.java
 !/scripts/MonetBlackPaletteTest.java
+!/scripts/SystemThemeIconFilesTest.java
+!/scripts/LauncherIconPackCatalogTest.java

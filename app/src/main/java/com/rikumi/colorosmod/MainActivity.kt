@@ -291,6 +291,7 @@ private val DESKTOP: List<SettingsItem> = listOf(
     SwitchItem("launcher_icon_pack_fallback_enabled", R.string.ui_launcher_icon_pack_fallback),
     RefreshIconCacheItem,
     GroupTitleItem(R.string.ui_long_press_menu),
+    SwitchItem("launcher_icon_edit_enabled", R.string.ui_launcher_icon_edit),
     SwitchItem("disable_launcher_secondary_menu_enabled", R.string.ui_disable_secondary_menu),
     SwitchItem("shrink_popup_menu", R.string.ui_shrink_popup, sliderKey = "popup_scale_percent", sliderMax = 20, sliderDefault = 10, sliderUnit = "%"),
     SwitchItem("popup_dynamic_blur_enabled", R.string.ui_popup_blur),

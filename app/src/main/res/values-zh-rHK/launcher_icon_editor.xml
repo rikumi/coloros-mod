@@ -1,0 +1,15 @@
+<resources>
+    <string name="icon_editor_no_packs">未找到圖示包</string>
+    <string name="icon_editor_open_error">開啟圖示選擇器失敗</string>
+    <string name="icon_editor_pack_error">讀取圖示包失敗</string>
+    <string name="icon_editor_load_error">載入圖示失敗</string>
+    <string name="icon_editor_choose">選擇圖示</string>
+    <string name="icon_editor_mask">套用目前圖示包遮罩</string>
+    <string name="icon_editor_search">搜尋圖示</string>
+    <string name="icon_editor_loading">載入中…</string>
+    <string name="icon_editor_no_icons">未找到圖示</string>
+    <string name="icon_editor_count">%1$d 個圖示</string>
+    <string name="ui_launcher_icon_edit">最佳化桌面圖示編輯功能</string>
+    <string name="icon_editor_system_theme">系統預設主題</string>
+    <string name="icon_editor_original">原始自適應圖示</string>
+</resources>
