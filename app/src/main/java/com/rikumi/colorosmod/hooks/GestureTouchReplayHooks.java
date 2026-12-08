@@ -58,7 +58,7 @@ final class GestureTouchReplayHooks {
                     MotionEvent down = (MotionEvent) param.args[0];
                     MotionEvent up = (MotionEvent) param.args[1];
                     MotionEvent reference = down != null ? down : up;
-                    if (reference == null) return;
+                    if (reference == null || usesNativeLandscapeInput(reference)) return;
                     if (!readBool(KEY_MBACK_ENABLED, false)
                             && !readBool(KEY_GESTURE_TOUCH_THROUGH_ENABLED, false)
                             && !wasConsumed(displayId(reference), reference.getDownTime())
@@ -110,7 +110,7 @@ final class GestureTouchReplayHooks {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     if (!active || Boolean.TRUE.equals(REPLAYING.get())) return;
                     MotionEvent event = (MotionEvent) param.args[0];
-                    if (event == null || (!readBool(KEY_MBACK_ENABLED, false)
+                    if (event == null || usesNativeLandscapeInput(event) || (!readBool(KEY_MBACK_ENABLED, false)
                             && !readBool(KEY_GESTURE_TOUCH_THROUGH_ENABLED, false)
                             && !wasConsumed(displayId(event), event.getDownTime())
                             && !isPending(displayId(event), event.getDownTime()))) return;
@@ -144,7 +144,8 @@ final class GestureTouchReplayHooks {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     if (param.args.length == 0 || !(param.args[0] instanceof MotionEvent)) return;
                     MotionEvent event = (MotionEvent) param.args[0];
-                    if (event == null || (event.getEdgeFlags() & 0x40000000) != 0) return;
+                    if (event == null || usesNativeLandscapeInput(event)
+                            || (event.getEdgeFlags() & 0x40000000) != 0) return;
                     int action = event.getActionMasked();
                     int eventDisplay = displayId(event);
                     String key = eventDisplay + ":" + event.getDownTime();
@@ -387,5 +388,13 @@ final class GestureTouchReplayHooks {
 
     private static int displayId(MotionEvent event) {
         return ((Number) XposedHelpers.callMethod(event, "getDisplayId")).intValue();
+    }
+
+    private static boolean usesNativeLandscapeInput(MotionEvent event) {
+        android.content.Context app = currentApplication();
+        if (app == null) return false;
+        int displayId = displayId(event);
+        if (displayId > android.view.Display.DEFAULT_DISPLAY) return false;
+        return GestureHooks.usesNativeLandscapeInput(app.getResources().getConfiguration().orientation);
     }
 }
