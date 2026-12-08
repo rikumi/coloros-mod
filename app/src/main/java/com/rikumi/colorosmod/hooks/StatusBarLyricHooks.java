@@ -48,6 +48,8 @@ public final class StatusBarLyricHooks {
     // ---- ColorOS 歌词接口常量(与 OplusMediaLyricData 一致) ----
     private static final String METADATA_KEY_LYRIC_INFO = "lyricInfo";
     private static final String LYRIC_INFO_KEY_LYRIC = "lyric";
+    // 魅族/QQ 音乐把完整 LRC 放在 DISPLAY_DESCRIPTION, 逐句歌词放在 TITLE。
+    private static final int MEIZU_TITLE_CHANGE_THRESHOLD = 2;
     // ---- 解析用常量(与 LyricParser 一致) ----
     private static final String LYRIC_CONTEXT = "c";
     private static final String LYRIC_TEXT = "tx";
@@ -156,6 +158,11 @@ public final class StatusBarLyricHooks {
     private static boolean sCloudLyricTrackPending;
     private static long sCloudLyricTrackChangedAt;
     private static int sLastLyricSettings = -1;
+    private static boolean sLastTitleAsLyric = false;
+    private static String sMeizuTrackId = null;
+    private static String sMeizuLastTitle = null;
+    private static int sMeizuTitleChanges = 0;
+    private static volatile boolean sMeizuTitleActive = false;
 
     private static final class LyricClipLayout extends FrameLayout {
         LyricClipLayout(Context context) {
@@ -1237,8 +1244,10 @@ public final class StatusBarLyricHooks {
         runOnMain(() -> {
             syncLyricFonts();
             int settings = lyricMode();
-            if (settings == sLastLyricSettings) return;
+            boolean titleAsLyric = readBool(KEY_STATUSBAR_LYRIC_TITLE_AS_LYRIC_ENABLED, false);
+            if (settings == sLastLyricSettings && titleAsLyric == sLastTitleAsLyric) return;
             sLastLyricSettings = settings;
+            sLastTitleAsLyric = titleAsLyric;
             if (settings != STATUSBAR_LYRIC_MODE_LIVE_ALERTS) {
                 sCloudLyricWidthReserved = false;
                 sCloudLyricTrackPending = false;
@@ -1254,14 +1263,12 @@ public final class StatusBarLyricHooks {
     }
 
     public static int lyricMode() {
-        int mode = readInt(KEY_STATUSBAR_LYRIC_MODE, -1);
-        if (mode >= STATUSBAR_LYRIC_MODE_OFF && mode <= STATUSBAR_LYRIC_MODE_LIVE_ALERTS) {
-            if (mode == STATUSBAR_LYRIC_MODE_OFF) return STATUSBAR_LYRIC_MODE_OFF;
-            return readBool(KEY_FLUID_CLOUD_LYRIC_ENABLED, false)
-                    || mode == STATUSBAR_LYRIC_MODE_LIVE_ALERTS
-                    ? STATUSBAR_LYRIC_MODE_LIVE_ALERTS : mode;
-        }
-        if (!readBool(KEY_STATUSBAR_LYRIC_ENABLED, false)) return STATUSBAR_LYRIC_MODE_OFF;
+        // 主开关是布尔值; 尚未迁移的旧版 int 模式作为回落值。
+        int legacyMode = readInt(KEY_STATUSBAR_LYRIC_MODE, -1);
+        boolean enabled = readBool(KEY_STATUSBAR_LYRIC_ENABLED,
+                legacyMode > STATUSBAR_LYRIC_MODE_OFF
+                        && legacyMode <= STATUSBAR_LYRIC_MODE_LIVE_ALERTS);
+        if (!enabled) return STATUSBAR_LYRIC_MODE_OFF;
         return readBool(KEY_FLUID_CLOUD_LYRIC_ENABLED, false)
                 ? STATUSBAR_LYRIC_MODE_LIVE_ALERTS : STATUSBAR_LYRIC_MODE_NOTIFICATION;
     }
@@ -1325,8 +1332,9 @@ public final class StatusBarLyricHooks {
 
             // 歌词: metadata -> "lyricInfo"(JSON) -> "lyric"(原文)
             MediaMetadata md = playing.getMetadata();
+            // 曲目身份不能包含 TITLE: 魅族歌词能力会把逐句歌词写进 TITLE, 每次歌词刷新都会误判为换歌。
             String track = md == null ? sTrackIdentity : md.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)
-                    + "\n" + md.getString(MediaMetadata.METADATA_KEY_TITLE)
+                    + "\n" + md.getString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION)
                     + "\n" + md.getString(MediaMetadata.METADATA_KEY_ARTIST);
             if (sessionChanged || !TextUtils.equals(track, sTrackIdentity)) {
                 stopTicking();
@@ -1351,11 +1359,34 @@ public final class StatusBarLyricHooks {
                         log("statusbar_lyric parse lyricInfo error: " + t);
                     }
                 }
+                if (TextUtils.isEmpty(raw)) {
+                    // 魅族歌词能力: 完整 LRC 放在 DISPLAY_DESCRIPTION, 与 ColorOS 的 "lyricInfo" 内容格式一致。
+                    String desc = md.getString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION);
+                    if (looksLikeLyric(desc)) raw = desc;
+                }
             }
             if (raw == null || raw.trim().length() == 0) {
                 stopTicking();
                 sLines = null;
                 sLyricSource = null;
+                // 没有整份歌词时, 魅族播放器仍会把当前这句歌词放进 TITLE 并逐句刷新; 由独立开关门控。
+                boolean titleAsLyric = readBool(KEY_STATUSBAR_LYRIC_TITLE_AS_LYRIC_ENABLED, false);
+                String title = md == null ? null : md.getString(MediaMetadata.METADATA_KEY_TITLE);
+                String titleTrack = md == null ? null : md.getString(MediaMetadata.METADATA_KEY_MEDIA_ID);
+                if (TextUtils.isEmpty(titleTrack)) titleTrack = track;
+                if (!titleAsLyric) resetMeizuTitleLyric();
+                if (titleAsLyric && updateMeizuTitleLyric(titleTrack, title)
+                        && !isPlaceholderLyric(title)) {
+                    final CharSequence text = title;
+                    sCloudLyricWidthReserved = false;
+                    sCloudLyricTrackPending = false;
+                    runOnMain(() -> {
+                        if (!FluidCloudLyricHooks.show(sStatusBarRoot, sLyricView, sPanelExpanded)
+                                && FluidCloudLyricHooks.enabled()) hideLyric();
+                        else showLyric(text);
+                    });
+                    return;
+                }
                 if (sCloudLyricTrackPending && !trackLyricSettlePending()) {
                     sCloudLyricWidthReserved = false;
                     runOnMain(StatusBarLyricHooks::hideAllLyrics);
@@ -1363,6 +1394,7 @@ public final class StatusBarLyricHooks {
                 else runOnMain(StatusBarLyricHooks::hideAllLyrics);
                 return;
             }
+            sMeizuTitleActive = false;
             if (!raw.equals(sLyricSource)) {
                 stopTicking();
                 runOnMain(StatusBarLyricHooks::clearRenderedLyric);
@@ -1379,6 +1411,49 @@ public final class StatusBarLyricHooks {
             runOnMain(StatusBarLyricHooks::hideAllLyrics);
             log("statusbar_lyric refreshLyric error: " + t);
         }
+    }
+
+    // 只接受全部由 LRC/JSON 时间行组成的文本, 避免把专辑介绍等普通描述文字当作歌词。
+    private static boolean looksLikeLyric(String raw) {
+        if (TextUtils.isEmpty(raw)) return false;
+        boolean found = false;
+        for (String line : raw.split("\\r?\\n")) {
+            String s = line.trim();
+            if (s.isEmpty()) continue;
+            char c = s.charAt(0);
+            if (c != '[' && c != '{') return false;
+            found = true;
+        }
+        return found;
+    }
+
+    private static synchronized void resetMeizuTitleLyric() {
+        sMeizuTrackId = null;
+        sMeizuLastTitle = null;
+        sMeizuTitleChanges = 0;
+        sMeizuTitleActive = false;
+    }
+
+    // 同一曲目下 TITLE 反复变化即为魅族逐句歌词通道; TITLE 即当前这句歌词。
+    private static synchronized boolean updateMeizuTitleLyric(String trackId, String title) {
+        if (TextUtils.isEmpty(trackId) || TextUtils.isEmpty(title)
+                || TextUtils.isEmpty(sTrackIdentity)) {
+            sMeizuTitleActive = false;
+            return false;
+        }
+        if (!trackId.equals(sMeizuTrackId)) {
+            sMeizuTrackId = trackId;
+            sMeizuLastTitle = title;
+            sMeizuTitleChanges = 0;
+            sMeizuTitleActive = false;
+            return false;
+        }
+        if (!title.equals(sMeizuLastTitle)) {
+            sMeizuLastTitle = title;
+            if (sMeizuTitleChanges < MEIZU_TITLE_CHANGE_THRESHOLD) sMeizuTitleChanges++;
+            if (sMeizuTitleChanges >= MEIZU_TITLE_CHANGE_THRESHOLD) sMeizuTitleActive = true;
+        }
+        return sMeizuTitleActive;
     }
 
     private static boolean isPlaybackTransition(PlaybackState state) {

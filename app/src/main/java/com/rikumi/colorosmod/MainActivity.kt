@@ -381,10 +381,14 @@ private val NOTIF: List<SettingsItem> = listOf(
         masterManaged = true, masterEnabledValue = 2),
     SelectItem("status_bar_clock_weight", R.string.ui_statusbar_weight, listOf(R.string.ui_option_follow_system, R.string.ui_weight_100, R.string.ui_weight_200, R.string.ui_weight_300, R.string.ui_weight_400, R.string.ui_weight_500, R.string.ui_weight_600, R.string.ui_weight_700, R.string.ui_weight_800, R.string.ui_weight_900),
         masterManaged = true, masterEnabledValue = 6),
-    SelectItem("statusbar_lyric_mode", R.string.ui_statusbar_lyric,
-        listOf(R.string.ui_lyric_mode_off, R.string.ui_lyric_mode_notification),
-        masterManaged = true, masterEnabledValue = 1),
+    SwitchItem(XposedInit.KEY_STATUSBAR_LYRIC_ENABLED, R.string.ui_statusbar_lyric,
+        developerConfirmedSubtitle = R.string.ui_statusbar_lyric_hint,
+        masterManaged = true),
     SwitchItem("fluid_cloud_lyric_enabled", R.string.fluid_cloud_lyric, masterManaged = false),
+    SwitchItem(XposedInit.KEY_STATUSBAR_LYRIC_TITLE_AS_LYRIC_ENABLED,
+        R.string.ui_statusbar_lyric_title_as_lyric,
+        developerConfirmedSubtitle = R.string.ui_statusbar_lyric_title_as_lyric_hint,
+        masterManaged = false),
     SwitchItem("statusbar_lyric_avoid_third_party_enabled", R.string.ui_statusbar_lyric_avoid, developerConfirmedSubtitle = R.string.ui_statusbar_lyric_avoid_hint),
     SwitchItem("fluid_cloud_keep_percent_enabled", R.string.ui_fluid_cloud_percent),
 )
@@ -1633,23 +1637,14 @@ internal fun Context.settingsPrefs(): SharedPreferences {
     SettingsProvider.migrateKeyguardClockSpacing(this, de)
     SettingsProvider.migrateLauncherIconFontSize(this, de)
     SettingsProvider.migrateLauncherFolderCornerRadius(this, de)
-    if (!de.contains("statusbar_lyric_mode")
-            && (de.contains("statusbar_lyric_enabled") || de.contains("fluid_cloud_lyric_enabled"))) {
-        val mode = when {
-            !de.getBoolean("statusbar_lyric_enabled", false) -> 0
-            de.getBoolean("fluid_cloud_lyric_enabled", false) -> 2
-            de.getBoolean("statusbar_lyric_enabled", false) -> 1
-            else -> 0
+    // 旧版下拉菜单的 int 模式迁移为布尔主开关；“显示在流体云”迁移为独立实验性开关。
+    if (de.contains("statusbar_lyric_mode")) {
+        val mode = de.getInt("statusbar_lyric_mode", -1)
+        val editor = de.edit().remove("statusbar_lyric_mode")
+        if (!de.contains("statusbar_lyric_enabled")) editor.putBoolean("statusbar_lyric_enabled", mode > 0)
+        if (mode == 2 && !de.contains("fluid_cloud_lyric_enabled")) {
+            editor.putBoolean("fluid_cloud_lyric_enabled", true)
         }
-        if (de.edit().putInt("statusbar_lyric_mode", mode)
-                .remove("statusbar_lyric_enabled").remove("fluid_cloud_lyric_enabled").commit()) {
-            SettingsProvider.notifySettingsChanged(this)
-        }
-    }
-    // 旧版下拉菜单的“显示在流体云”迁移为独立实验性开关；一键启用不管理该开关。
-    if (de.getInt("statusbar_lyric_mode", -1) == 2) {
-        val editor = de.edit().putInt("statusbar_lyric_mode", 1)
-        if (!de.contains("fluid_cloud_lyric_enabled")) editor.putBoolean("fluid_cloud_lyric_enabled", true)
         if (editor.commit()) SettingsProvider.notifySettingsChanged(this)
     }
     if (!de.contains("signal_network_type_mode") && de.contains("separate_network_type")) {

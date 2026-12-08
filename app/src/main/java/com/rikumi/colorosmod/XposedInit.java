@@ -330,9 +330,12 @@ public class XposedInit extends XposedModule {
     public static final int STATUSBAR_LYRIC_MODE_OFF = 0;
     public static final int STATUSBAR_LYRIC_MODE_NOTIFICATION = 1;
     public static final int STATUSBAR_LYRIC_MODE_LIVE_ALERTS = 2;
-    // 旧版本状态栏歌词设置，升级迁移完成后不再写入。
+    // 状态栏歌词主开关; 旧版使用 statusbar_lyric_mode(int), 由设置页迁移为本键。
     public static final String KEY_STATUSBAR_LYRIC_ENABLED = "statusbar_lyric_enabled";
     public static final String KEY_FLUID_CLOUD_LYRIC_ENABLED = "fluid_cloud_lyric_enabled";
+    // 魅族歌词能力: 将同一曲目下 TITLE 的逐句变化视为当前歌词。
+    public static final String KEY_STATUSBAR_LYRIC_TITLE_AS_LYRIC_ENABLED =
+            "statusbar_lyric_title_as_lyric_enabled";
     // 第三方状态栏歌词避让: 第三方悬浮窗左上角进入状态栏区域时隐藏系统时钟。
     public static final String KEY_STATUSBAR_LYRIC_AVOID_THIRD_PARTY_ENABLED =
             "statusbar_lyric_avoid_third_party_enabled";

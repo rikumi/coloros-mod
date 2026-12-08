@@ -61,7 +61,9 @@
     <string name="ui_weight_800">"Extra bold (800)"</string>
     <string name="ui_weight_900">"Black (900)"</string>
     <string name="ui_statusbar_lyric">"Lyrics display"</string>
-    <string name="ui_statusbar_lyric_hint">"Requires player supporting ColorOS lyrics via MediaSession metadata.lyricInfo"</string>
+    <string name="ui_statusbar_lyric_hint">"Requires a player supporting the ColorOS lock screen lyrics data protocol"</string>
+    <string name="ui_statusbar_lyric_title_as_lyric">"Treat song title changes as lyrics"</string>
+    <string name="ui_statusbar_lyric_title_as_lyric_hint">"Treat title changes as lyrics when the track ID and other fields stay the same"</string>
     <string name="ui_statusbar_lyric_avoid">"Make room for third-party lyrics"</string>
     <string name="ui_statusbar_lyric_avoid_hint">"Hide clock if third-party overlay occupies the status bar area."</string>
     <string name="ui_fluid_cloud_percent">"Keep battery percentage with Live Alerts"</string>

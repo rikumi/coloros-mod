@@ -68,7 +68,9 @@
     <string name="ui_weight_800">"特粗（800）"</string>
     <string name="ui_weight_900">"黑体（900）"</string>
     <string name="ui_statusbar_lyric">"状态栏歌词"</string>
-    <string name="ui_statusbar_lyric_hint">"需播放器支持 MediaSession metadata.lyricInfo ColorOS 歌词能力，暂不支持魅族歌词能力"</string>
+    <string name="ui_statusbar_lyric_hint">"需播放器支持 ColorOS 锁屏歌词数据协议"</string>
+    <string name="ui_statusbar_lyric_title_as_lyric">"支持将歌曲标题变化视为歌词"</string>
+    <string name="ui_statusbar_lyric_title_as_lyric_hint">"曲目 ID 及其它字段相同时将标题变化视为歌词"</string>
     <string name="ui_statusbar_lyric_avoid">"避让第三方状态栏歌词"</string>
     <string name="ui_statusbar_lyric_avoid_hint">"开启后状态栏区域存在悬浮窗时隐藏时钟"</string>
     <string name="ui_fluid_cloud_percent">"流体云出现时不隐藏电量百分比"</string>
