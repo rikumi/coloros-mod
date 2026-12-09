@@ -1,0 +1,17 @@
+<resources>
+    <string name="icon_editor_no_packs">No icon packs found</string>
+    <string name="icon_editor_open_error">Unable to open icon picker</string>
+    <string name="icon_editor_pack_error">Unable to read icon pack</string>
+    <string name="icon_editor_load_error">Unable to load icon</string>
+    <string name="icon_editor_choose">Choose icon</string>
+    <string name="icon_editor_mask">Apply current icon pack mask</string>
+    <string name="icon_editor_search">Search icons</string>
+    <string name="icon_editor_loading">Loading…</string>
+    <string name="icon_editor_no_icons">No icons found</string>
+    <string name="icon_editor_count">%1$d icons</string>
+    <string name="ui_launcher_icon_edit">Improve launcher icon editing</string>
+    <string name="icon_editor_system_theme">System default theme</string>
+    <string name="icon_editor_original">Original adaptive icon</string>
+    <string name="icon_editor_choose_file">Choose file</string>
+    <string name="icon_editor_file_advice">Square icon files are recommended</string>
+</resources>

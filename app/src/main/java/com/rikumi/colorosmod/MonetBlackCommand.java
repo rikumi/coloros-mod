@@ -18,6 +18,7 @@ import java.util.zip.ZipFile;
 public final class MonetBlackCommand {
     private static final String PREFIX = "colorosmod_monet_oled_";
     private static final String OWNER = "android";
+    private record OverlayUser(Object identifier, int user) {}
 
     public static void main(String[] args) {
         try {
@@ -103,17 +104,37 @@ public final class MonetBlackCommand {
             Object fabricated = builderType.getMethod("build").invoke(overlay);
             transactionBuilderType.getMethod("registerFabricatedOverlay", Class.forName("android.content.om.FabricatedOverlay"))
                     .invoke(transaction, fabricated);
-            for (int profile : users)
-                transactionBuilderType.getMethod("setEnabled", identifierType, boolean.class, int.class).invoke(transaction, identifier, true, profile);
         }
         Object built = transactionBuilderType.getMethod("build").invoke(transaction);
         serviceType.getMethod("commit", transactionType).invoke(service, built);
-        for (Object identifier : identifiers) for (int profile : users) {
-            Object info = getInfo.invoke(service, identifier, profile);
+        List<OverlayUser> checks = new ArrayList<>();
+        if (args[0].equals("enable")) {
+            Object activation = transactionBuilderType.getConstructor().newInstance();
+            for (Object identifier : identifiers) for (int profile : users) {
+                // OMS registers fabricated overlays only for users present in its settings.
+                // ColorOS MultiApp profiles can exist without any OMS entry. Enabling for
+                // such a profile aborts the whole transaction, including the primary user.
+                if (getInfo.invoke(service, identifier, profile) == null) {
+                    if (profile == user)
+                        throw new IllegalStateException("System did not register Monet overlay for user " + profile);
+                    continue;
+                }
+                transactionBuilderType.getMethod("setEnabled", identifierType, boolean.class, int.class)
+                        .invoke(activation, identifier, true, profile);
+                checks.add(new OverlayUser(identifier, profile));
+            }
+            serviceType.getMethod("commit", transactionType)
+                    .invoke(service, transactionBuilderType.getMethod("build").invoke(activation));
+        } else {
+            for (Object identifier : identifiers) for (int profile : users)
+                checks.add(new OverlayUser(identifier, profile));
+        }
+        for (OverlayUser check : checks) {
+            Object info = getInfo.invoke(service, check.identifier(), check.user());
             if (args[0].equals("enable")) {
                 if (info == null || !Boolean.TRUE.equals(info.getClass().getMethod("isEnabled").invoke(info)))
-                    throw new IllegalStateException("System rejected Monet overlay for user " + profile);
-            } else if (info != null) throw new IllegalStateException("System did not remove Monet overlay for user " + profile);
+                    throw new IllegalStateException("System rejected Monet overlay for user " + check.user());
+            } else if (info != null) throw new IllegalStateException("System did not remove Monet overlay for user " + check.user());
         }
     }
     private MonetBlackCommand() {}

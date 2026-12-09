@@ -46,8 +46,13 @@ public final class KeyguardClockFontHooks {
         boolean centered;
         Original(TextView view, View owner) {
             host = new WeakReference<>(owner);
-            symbol = view == XposedHelpers.getObjectField(owner,
-                    PLUGIN_TIME.equals(owner.getClass().getName()) ? "timeSymbolTextView" : "mClockSymbol");
+            Object symbolView;
+            if (PLUGIN_TIME.equals(owner.getClass().getName())) {
+                // ColorOS 15 obfuscates the backing field but retains this getter.
+                try { symbolView = XposedHelpers.callMethod(owner, "getTimeSymbolTextView"); }
+                catch (NoSuchMethodError absent) { symbolView = XposedHelpers.getObjectField(owner, "timeSymbolTextView"); }
+            } else symbolView = XposedHelpers.getObjectField(owner, "mClockSymbol");
+            symbol = view == symbolView;
             font = view.getTypeface(); spacing = view.getLetterSpacing(); features = view.getFontFeatureSettings();
         }
     }
@@ -166,9 +171,12 @@ public final class KeyguardClockFontHooks {
 
             Object config = XposedHelpers.callMethod(configRecord, "getKeyguardStyleConfig");
             Object clock = XposedHelpers.callMethod(configRecord, "getClockStyleConfig");
-            return config != null && clock != null
-                    && "com.oplus.keyguard.clock.base".equals(XposedHelpers.callMethod(config, "getPkg"))
-                    && ((Integer) XposedHelpers.callMethod(clock, "getClockStyle")) == 0;
+            if (config == null || clock == null
+                    || !"com.oplus.keyguard.clock.base".equals(XposedHelpers.callMethod(config, "getPkg"))) return false;
+            int style = (Integer) XposedHelpers.callMethod(clock, "getClockStyle");
+            // ColorOS 15's base package supplies all seven native clock layouts;
+            // the ROM itself selects style 1/2 as defaults on some devices.
+            return style == 0 || (android.os.Build.VERSION.SDK_INT <= 35 && style >= 1 && style <= 6);
         }
         // ColorOS 17 reports key_user_apply_default_theme=false even while its own clock is
         // in use, so that setting no longer identifies the default clock. SingleClockView is
@@ -180,10 +188,14 @@ public final class KeyguardClockFontHooks {
     private static void apply(TextView view, Original original) {
         try {
             if (view.getTypeface() != original.applied) original.font = view.getTypeface();
-            if (!active || !defaultTheme(original.host.get())) { restore(view, original); return; }
+            if (!active || !customized() || !defaultTheme(original.host.get())) { restore(view, original); return; }
             int family = Math.max(0, Math.min(5, readIntCached("keyguard_clock_font", 1)));
             int weight = Math.max(0, Math.min(9, readIntCached("keyguard_clock_weight", 3))) * 100;
             Typeface selected = resolve(view.getContext(), family, weight, original.font);
+            // OEM AOD separators can be private-use glyphs in a dedicated symbol font.
+            // Replacing that font makes the separator disappear even with default settings.
+            boolean nativeSymbol = privateGlyphs(view.getText());
+            if (nativeSymbol) { restore(view, original); return; }
             if (view.getTypeface() != selected) view.setTypeface(selected);
             original.applied = selected;
             original.centered = family != 0 || weight != 0;
@@ -197,6 +209,22 @@ public final class KeyguardClockFontHooks {
         } catch (Throwable error) {
             if (!failed) { failed = true; log("default keyguard clock font apply failed: " + error); }
         }
+    }
+
+    static boolean privateGlyphs(CharSequence content) {
+        for (int i = 0; content != null && i < content.length();) {
+            int codePoint = Character.codePointAt(content, i);
+            if (Character.getType(codePoint) == Character.PRIVATE_USE) return true;
+            i += Character.charCount(codePoint);
+        }
+        return false;
+    }
+
+    static boolean customized() {
+        return readIntCached("keyguard_clock_font", 1) != 0
+                || readIntCached("keyguard_clock_weight", 3) != 0
+                || readBoolCached("keyguard_clock_spacing_enabled", true)
+                || readBoolCached("keyguard_clock_monospace", true);
     }
 
     static Typeface resolve(Context context, int family, int weight, Typeface nativeFont) throws Exception {

@@ -16,8 +16,15 @@ final class RecentsHiddenAppsHooks {
             Method hidden;
             if (privacy != null) {
                 hidden = privacy.getDeclaredMethod("isHiddenPkg", String.class, int.class);
+            } else if (XposedHelpers.findClassIfExists("tm7", lp.classLoader) != null) {
+                // F21: the recent-task filter calls the privacy manager held by dm7.a.
+                Class<?> grouped = XposedHelpers.findClass(
+                        "com.android.wm.shell.shared.GroupedTaskInfo", lp.classLoader);
+                XposedHelpers.findClass("tm7", lp.classLoader)
+                        .getDeclaredMethod("b", int.class, int.class, grouped, java.util.ArrayList.class);
+                hidden = XposedHelpers.findClass("dm7", lp.classLoader).getDeclaredField("a")
+                        .getType().getDeclaredMethod("e", int.class, String.class);
             } else {
-                // Launcher 17.3.12: OplusPrivacyManager, userId precedes packageName.
                 privacy = XposedHelpers.findClass("qp.c", lp.classLoader);
                 hidden = privacy.getDeclaredMethod("g", int.class, String.class);
             }
@@ -45,6 +52,7 @@ final class RecentsHiddenAppsHooks {
                     || name.startsWith("com.oplus.quickstep.gesture.")
                     || name.startsWith("com.oplus.quickstep.rapidreaction.")
                     || name.equals("com.oplus.quickstep.data.OplusRecentTasksFilter")
+                    || (name.equals("tm7") && frame.getMethodName().equals("b"))
                     || name.equals("ko.a") // OplusRecentTasksFilter
                     || name.equals("ha.s")) // PanoramaTaskViewInterruptTouchController callback
                 return true;

@@ -45,6 +45,7 @@ public final class MergedCardRatioHooks {
     private static final WeakHashMap<View, Original> originals = new WeakHashMap<>();
     private static final WeakHashMap<View, IconTransform> iconTransforms = new WeakHashMap<>();
     private static final WeakHashMap<View, Integer> iconSizes = new WeakHashMap<>();
+    private static final java.util.Map<Class<?>, String> iconSizeFields = new WeakHashMap<>();
     private static final WeakHashMap<View, Geometry> geometry = new WeakHashMap<>();
     private static final WeakHashMap<ViewGroup, GeometryPass> geometryPasses = new WeakHashMap<>();
     private static final WeakHashMap<View, RadiusState> radii = new WeakHashMap<>();
@@ -545,9 +546,17 @@ public final class MergedCardRatioHooks {
     }
 
     private static String iconSizeField(View icon) {
-        return android.os.Build.VERSION.SDK_INT != 35
-                && icon.getClass().getName().equals("com.oplus.systemui.qs.tileimpl.OplusQSIconViewImpl")
-                ? "iconSizePx" : "mIconSizePx";
+        String cached = iconSizeFields.get(icon.getClass());
+        if (cached != null) return cached;
+        // Both names ship in ColorOS 16; resolve the actual field, not the API level.
+        try {
+            XposedHelpers.findField(icon.getClass(), "iconSizePx");
+            iconSizeFields.put(icon.getClass(), "iconSizePx");
+            return "iconSizePx";
+        } catch (NoSuchFieldError absent) {
+            iconSizeFields.put(icon.getClass(), "mIconSizePx");
+            return "mIconSizePx";
+        }
     }
 
     private static int nativeIconSize(View icon) {
@@ -1133,7 +1142,7 @@ public final class MergedCardRatioHooks {
         mediaUnitCards.clear();
         MergedPhoneCardLayout.cleanup();
         cardScales.clear(); gridCards.clear(); geometryPasses.clear();
-        hosts.clear(); originals.clear(); radii.clear(); sliderRadii.clear(); geometry.clear(); iconSizes.clear(); iconTransforms.clear();
+        hosts.clear(); originals.clear(); radii.clear(); sliderRadii.clear(); geometry.clear(); iconSizes.clear(); iconTransforms.clear(); iconSizeFields.clear();
     }
 
     private static final class Original {

@@ -12,6 +12,7 @@ import android.widget.RelativeLayout;
 import com.rikumi.colorosmod.xposed.XC_LoadPackage;
 import com.rikumi.colorosmod.xposed.XC_MethodHook;
 import com.rikumi.colorosmod.xposed.XposedHelpers;
+import com.rikumi.colorosmod.xposed.XposedBridge;
 
 public final class InstallerHooks {
     public static final String DISABLE_SCAN = "installer_disable_virus_scan";
@@ -21,7 +22,7 @@ public final class InstallerHooks {
     private static final java.util.Set<String> SUGGESTIONS = java.util.Set.of(
             "suggest_A_scroll_layout", "install_done_suggest_A", "install_done_suggest_A_title",
             "install_done_suggest_B", "install_done_suggest_C");
-    private static final java.util.Set<String> SCAN_VIEWS = java.util.Set.of("scan_area", "virus_area");
+    private static final java.util.Set<String> SCAN_VIEWS = java.util.Set.of("scan_area", "virus_area", "virus_scan_panel");
 
     public static void hook(XC_LoadPackage.LoadPackageParam lp) {
         try {
@@ -35,6 +36,15 @@ public final class InstallerHooks {
                         }
                     });
         } catch (Throwable error) { log("installer scan hook failed: " + error); }
+        // The legacy Activity can have the static intent resolver inlined by dex2oat.
+        // Deoptimize its actual scan callers so the resolver hook also runs there.
+        Class<?> first = XposedHelpers.findClassIfExists(FIRST, lp.classLoader);
+        if (first != null) for (java.lang.reflect.Method method : first.getDeclaredMethods()) {
+            if (method.getName().equals("Y1") || method.getName().equals("Y2")) {
+                try { XposedBridge.deoptimize(method); }
+                catch (Throwable error) { log("installer scan caller deoptimization failed: " + error); }
+            }
+        }
         try {
             // Completion Handler callbacks can reveal these sections after initial layout.
             XposedHelpers.findAndHookMethod(View.class, "setVisibility", int.class, new XC_MethodHook() {
@@ -56,8 +66,9 @@ public final class InstallerHooks {
             });
         } catch (Throwable error) { log("installer suggestion hook failed: " + error); }
         try {
-            // I1() inflates install_start and wires its controls before asynchronous work.
-            XposedHelpers.findAndHookMethod(FIRST, lp.classLoader, "I1", new XC_MethodHook() {
+            // Lifecycle dispatch is stable across I1 (16.x) and k2 (17.x), and
+            // runs after native setup even when the private inflater is inlined.
+            XposedHelpers.findAndHookMethod(FIRST, lp.classLoader, "onCreate", android.os.Bundle.class, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     if (!readBool(SHOW_HEADER, false)) return;
                     try { addHeader((Activity) p.thisObject); }
@@ -83,20 +94,28 @@ public final class InstallerHooks {
 
     private static void addHeader(Activity activity) {
         View found = activity.findViewById(id(activity, "install_start_layout"));
-        if (!(found instanceof RelativeLayout root) || activity.findViewById(id(activity, "toolbar")) != null) return;
+        if (!(found instanceof RelativeLayout root) || root.findViewWithTag("colorosmod.installer.header") != null) return;
         int layout = activity.getResources().getIdentifier("appbar_with_divider_layout", "layout", activity.getPackageName());
+        if (layout == 0) return;
         View bar = LayoutInflater.from(activity).inflate(layout, root, false);
+        bar.setTag("colorosmod.installer.header");
+        if (bar.getId() == View.NO_ID) bar.setId(View.generateViewId());
         Object toolbar = bar.findViewById(id(activity, "toolbar"));
+        if (toolbar == null) return;
 
         int back = activity.getResources().getIdentifier("coui_back_arrow", "drawable", activity.getPackageName());
         XposedHelpers.callMethod(toolbar, "setNavigationIcon", back);
         XposedHelpers.callMethod(toolbar, "setNavigationOnClickListener", (View.OnClickListener) v -> activity.onBackPressed());
-        root.addView(bar, 0);
+        RelativeLayout.LayoutParams header = new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        header.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+        root.addView(bar, 0, header);
         View cancel = activity.findViewById(id(activity, "cancel_button"));
         if (cancel != null) cancel.setVisibility(View.GONE);
         for (String name : new String[]{"apk_info_view", "virus_scan_panel"}) {
             View view = activity.findViewById(id(activity, name));
             if (view != null && view.getLayoutParams() instanceof RelativeLayout.LayoutParams params) {
+                params.removeRule(RelativeLayout.ALIGN_PARENT_TOP);
                 params.addRule(RelativeLayout.BELOW, bar.getId());
                 view.setLayoutParams(params);
             }

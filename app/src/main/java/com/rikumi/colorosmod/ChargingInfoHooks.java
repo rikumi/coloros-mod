@@ -360,6 +360,7 @@ public final class ChargingInfoHooks {
         TextView label;
         ViewTreeObserver observer;
         boolean attached;
+        long lastPreDrawUpdate;
         String lastGate;
 
         State(View battery) { owner = new WeakReference<>(battery); }
@@ -385,7 +386,16 @@ public final class ChargingInfoHooks {
             observer = null; removeLabel();
             if (active) updateAll();
         }
-        @Override public boolean onPreDraw() { if (active) { update(); reconcile(); } return true; }
+        @Override public boolean onPreDraw() {
+            // Shade animations redraw at the display refresh rate. Tree walks, resource
+            // lookups and formatting must not run once per frame for every battery host.
+            long now = SystemClock.uptimeMillis();
+            if (active && now - lastPreDrawUpdate >= 250) {
+                lastPreDrawUpdate = now;
+                update(); reconcile();
+            }
+            return true;
+        }
 
         void update() {
             View battery = owner.get(); if (battery == null) return;
@@ -425,8 +435,9 @@ public final class ChargingInfoHooks {
             if (label.getTextSize() != nativeText.getTextSize())
                 label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, nativeText.getTextSize());
             if (label.getTypeface() != nativeText.getTypeface()) label.setTypeface(nativeText.getTypeface());
-            label.setIncludeFontPadding(nativeText.getIncludeFontPadding());
-            label.setAlpha(battery.getAlpha());
+            if (label.getIncludeFontPadding() != nativeText.getIncludeFontPadding())
+                label.setIncludeFontPadding(nativeText.getIncludeFontPadding());
+            if (label.getAlpha() != battery.getAlpha()) label.setAlpha(battery.getAlpha());
             render();
         }
 
@@ -435,7 +446,8 @@ public final class ChargingInfoHooks {
             String text = showing() && SystemClock.elapsedRealtime()-sampledAt <= 7000
                     ? ChargingInfo.format(sample, protocol, mode()) : "";
             if (!text.contentEquals(label.getText())) label.setText(text);
-            label.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+            int visibility = text.isEmpty() ? View.GONE : View.VISIBLE;
+            if (label.getVisibility() != visibility) label.setVisibility(visibility);
         }
         void removeFromParent() { if (label != null && label.getParent() instanceof ViewGroup parent) parent.removeView(label); }
         void removeLabel() { removeFromParent(); label = null; }

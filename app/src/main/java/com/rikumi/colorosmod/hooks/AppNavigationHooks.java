@@ -10,12 +10,15 @@ import io.github.libxposed.api.XposedInterface;
 import java.util.ArrayList;
 import java.util.Set;
 import java.util.Collections;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.ColorSpace;
 import android.view.InputEvent;
 import android.view.MotionEvent;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.hardware.HardwareBuffer;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -176,19 +179,32 @@ public final class AppNavigationHooks {
     private static Rect navigationFrame(View view) throws ReflectiveOperationException {
         View root = view.getRootView();
         Object params = root.getLayoutParams();
-        if (!(params instanceof android.view.WindowManager.LayoutParams)) return new Rect();
-        Object[] providers = (Object[]) params.getClass().getField("providedInsets").get(params);
-        if (providers == null) return new Rect();
-        for (Object provider : providers) {
-            int type = (Integer) provider.getClass().getMethod("getType").invoke(provider);
-            if (type != android.view.WindowInsets.Type.navigationBars()) continue;
-            android.graphics.Insets size = (android.graphics.Insets) provider.getClass().getMethod("getInsetsSize").invoke(provider);
-            if (size == null || size.bottom <= 0 || size.bottom > root.getHeight()) return new Rect();
-            int[] position = new int[2]; root.getLocationOnScreen(position);
-            return new Rect(position[0], position[1] + root.getHeight() - size.bottom,
-                    position[0] + root.getWidth(), position[1] + root.getHeight());
+        int bottom = 0;
+        if (params instanceof android.view.WindowManager.LayoutParams lp) {
+            try {
+                Object[] providers = (Object[]) lp.getClass().getField("providedInsets").get(lp);
+                if (providers != null) for (Object provider : providers) {
+                    if (provider == null) continue;
+                    int type = (Integer) provider.getClass().getMethod("getType").invoke(provider);
+                    if (type != android.view.WindowInsets.Type.navigationBars()) continue;
+                    android.graphics.Insets size = (android.graphics.Insets) provider.getClass()
+                            .getMethod("getInsetsSize").invoke(provider);
+                    if (size != null) bottom = size.bottom;
+                    break;
+                }
+            } catch (ReflectiveOperationException error) {
+                if (android.os.Build.VERSION.SDK_INT < 37) throw error;
+            }
+            if (bottom <= 0 && android.os.Build.VERSION.SDK_INT >= 37) {
+                android.view.WindowInsets insets = view.getRootWindowInsets();
+                if (insets != null) bottom = insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom;
+            }
         }
-        return new Rect();
+        if (bottom <= 0 || bottom > root.getHeight()) return new Rect();
+        int[] position = new int[2];
+        root.getLocationOnScreen(position);
+        return new Rect(position[0], position[1] + root.getHeight() - bottom,
+                position[0] + root.getWidth(), position[1] + root.getHeight());
     }
 
     private Class<?> navigationClass;
@@ -201,7 +217,8 @@ public final class AppNavigationHooks {
     private Handler worker, captureWorker;
     private final Map<View, State> states = new java.util.concurrent.ConcurrentHashMap<>();
     private Constructor<?> argsBuilder, listenerConstructor;
-    private Method setCrop, setExcludeLayers, build, captureLayers, getHardwareBuffer, getColorSpace, applyIntensity;
+    private Method setCrop, setExcludeLayers, build, captureLayers, getHardwareBuffer, getColorSpace,
+            containsSecureLayers, applyIntensity;
     private AppNavigationTaskSurface taskSurfaces;
     private ClassLoader classLoader;
     private final ColorOsNavigationConfig policies = new ColorOsNavigationConfig();
@@ -246,6 +263,7 @@ public final class AppNavigationHooks {
         listenerConstructor = listener.getConstructor(ObjIntConsumer.class);
         getHardwareBuffer = buffer.getMethod("getHardwareBuffer");
         getColorSpace = buffer.getMethod("getColorSpace");
+        containsSecureLayers = buffer.getMethod("containsSecureLayers");
         captureLayers = captureApi.getMethod("captureLayers", args, listener);
         taskSurfaces = new AppNavigationTaskSurface(loader);
         taskSurfaces.install(installer, id -> main.post(() -> {
@@ -281,9 +299,8 @@ public final class AppNavigationHooks {
             if (shadeVisible != visible) {
                 shadeVisible = visible;
                 for (State navigation : states.values()) {
-
-                    try { reapply(navigation.transitions()); }
-                    catch (ReflectiveOperationException error) { navigation.report(error); }
+                    if (visible) navigation.reset();
+                    else navigation.scheduleSample();
                 }
             }
             return chain.proceed();
@@ -397,7 +414,8 @@ public final class AppNavigationHooks {
                         && state.task.surface.isValid() && enabled()
                         && info.topActivity != null && selectedApplications()
                                 .contains(info.topActivity.getPackageName())) {
-                    if (state.effect != null && state.color != null) state.clearNavigationBackground();
+                    if (state.effect != null && state.color != null && !shadeVisible) state.clearNavigationBackground();
+                    else if (state.effect == null) state.color = null;
                     reapply(state.transitions());
                 } else state.reset();
                 state.scheduleSample();
@@ -412,6 +430,8 @@ public final class AppNavigationHooks {
         final Runnable tick = this::tick;
         volatile boolean attached = true;
         boolean pending, checkingTask, errorLogged;
+        int lastRejectedTask = -1;
+        boolean captureFailureLogged;
         Integer color;
         volatile int generation;
         volatile long activeCapture;
@@ -425,6 +445,9 @@ public final class AppNavigationHooks {
         Rect navigationArea;
         AppNavigationTaskSurface.Target task;
         Drawable originalBackground;
+        InsetDrawable sampledBackground;
+        ColorDrawable sampledFill;
+        int sampledInset;
         boolean backgroundCleared;
         State(View view) { this.view = view; }
 
@@ -440,7 +463,7 @@ public final class AppNavigationHooks {
                 android.view.WindowInsets insets = view.getRootWindowInsets();
                 boolean ime = (insets != null && insets.isVisible(android.view.WindowInsets.Type.ime()))
                         || (navigationHints.getInt(view) & 1) != 0;
-                if (!enabled() || !view.isShown() || vertical || mode != 2 || ime || view.getDisplay() == null
+                if (!enabled() || shadeVisible || !view.isShown() || vertical || mode != 2 || ime || view.getDisplay() == null
                         || (keyguard != null && keyguard.isKeyguardLocked())) {
                     reset();
                 } else if (!checkingTask) {
@@ -482,7 +505,15 @@ public final class AppNavigationHooks {
                     taskTimeout = null;
                     checkingTask = false;
                     if (paused || closed || !attached || token != generation || !enabled() || recentsCached) { if (target != null) target.close(); return; }
-                    if (target == null) { reset(); return; }
+                    if (target == null) {
+                        if (selected && lastRejectedTask != task.taskId) {
+                            lastRejectedTask = task.taskId;
+                            log.accept("Application navigation: selected task has no eligible surface", null);
+                        }
+                        reset();
+                        return;
+                    }
+                    lastRejectedTask = -1;
                     boolean adopted = false;
                     try {
                         boolean same = taskSurfaces.same(this.task, target);
@@ -503,11 +534,11 @@ public final class AppNavigationHooks {
         }
 
         void startCapture(Rect navigation, int token) throws ReflectiveOperationException {
-            if (effect == null) {
+            if (effect == null && task.windowSurface != null) {
                 long effectToken = ++effectVersion;
                 effect = new ColorOsNavigationEffect(classLoader, main, task, navigation, (picked, alpha) -> {
                     if (paused || closed || !attached || token != generation || effectToken != effectVersion
-                            || !enabled() || recentsCached) return;
+                            || !enabled() || shadeVisible || recentsCached) return;
 
                     color = picked;
                     if (Color.alpha(picked) > 0 && alpha > 0) clearNavigationBackground();
@@ -519,13 +550,18 @@ public final class AppNavigationHooks {
             navigationArea = new Rect(navigation);
             SurfaceControl root = taskSurfaces.copy(task.surface);
             SurfaceControl exclude;
-            try { exclude = effect.sourceCopy(taskSurfaces); }
+            try { exclude = effect == null ? null : effect.sourceCopy(taskSurfaces); }
             catch (ReflectiveOperationException | RuntimeException error) { root.release(); throw error; }
             Rect bounds = new Rect(task.bounds);
             ColorOsNavigationEffect currentEffect = effect;
             pending = true;
             long request = ++activeCapture;
-            captureTimeout = () -> { if (!paused && !closed && pending && activeCapture == request && !recentsCached) reset(); };
+            captureTimeout = () -> {
+                if (!paused && !closed && pending && activeCapture == request && !recentsCached) {
+                    captureFailed("capture timed out");
+                    reset();
+                }
+            };
             main.postDelayed(captureTimeout, 750);
             captureWorker.post(() -> sample(navigation, bounds, root, exclude, currentEffect, token, request));
         }
@@ -536,21 +572,35 @@ public final class AppNavigationHooks {
             try {
                 if (paused || closed || !attached || token != generation || request != activeCapture || recentsCached) return;
                 Object builder = argsBuilder.newInstance(root);
-                setCrop.invoke(builder, new Rect(0, 0, bounds.width(), bounds.height()));
-                setExcludeLayers.invoke(builder, (Object) new SurfaceControl[]{exclude});
+                Rect crop = new Rect(0, 0, bounds.width(), bounds.height());
+                if (currentEffect == null) {
+                    // Only the app row immediately above the navigation strip is needed.
+                    crop.top = navigation.top - bounds.top - 1;
+                    if (crop.top < 0 || crop.top >= bounds.height()) {
+                        main.post(() -> { if (request == activeCapture) reset(); });
+                        return;
+                    }
+                    crop.bottom = crop.top + 1;
+                }
+                setCrop.invoke(builder, crop);
+                if (exclude != null) setExcludeLayers.invoke(builder, (Object) new SurfaceControl[]{exclude});
                 callback = new NavigationCaptureCallback((capture, buffer, status) -> worker.post(() -> {
                     HardwareBuffer allocation = null;
                     boolean submitted = false;
+                    Integer edgeColor = null;
                     try {
                         if (buffer != null) {
                             allocation = (HardwareBuffer) getHardwareBuffer.invoke(buffer);
                             if (status == 0 && allocation != null && allocation.getWidth() == bounds.width()
-                                    && allocation.getHeight() == bounds.height() && !paused && !closed && attached
+                                    && allocation.getHeight() == crop.height() && !paused && !closed && attached
+                                    && !Boolean.TRUE.equals(containsSecureLayers.invoke(buffer))
                                     && token == generation && request == activeCapture && !recentsCached) {
-
-                                submitted = currentEffect.submit(allocation,
-                                        (ColorSpace) getColorSpace.invoke(buffer), navigation, bounds);
-                                if (submitted) allocation = null; // Ownership moved to the effect.
+                                ColorSpace space = (ColorSpace) getColorSpace.invoke(buffer);
+                                if (currentEffect == null) edgeColor = readEdgeColor(allocation, space);
+                                else {
+                                    submitted = currentEffect.submit(allocation, space, navigation, bounds);
+                                    if (submitted) allocation = null;
+                                }
                             }
                         }
                     } catch (ReflectiveOperationException | RuntimeException error) { report(error); }
@@ -558,16 +608,23 @@ public final class AppNavigationHooks {
                         if (allocation != null) allocation.close();
                         captures.remove(capture);
                     }
-                    boolean valid = submitted;
+                    Integer picked = edgeColor;
+                    boolean valid = submitted || picked != null;
                     main.post(() -> {
                         if (request != activeCapture) return;
                         if (captureTimeout != null) main.removeCallbacks(captureTimeout);
                         captureTimeout = null; captureListener = null; captureRequest = null; pending = false;
-                        if (paused || closed || !attached || token != generation || !enabled() || recentsCached) return;
+                        if (paused || closed || !attached || token != generation || !enabled() || shadeVisible || recentsCached) return;
                         Rect current;
                         try { current = navigationFrame(view); }
                         catch (ReflectiveOperationException error) { report(error); reset(); return; }
-                        if (!valid || !current.equals(navigation)) reset();
+                        if (!valid || !current.equals(navigation)) {
+                            if (!valid) captureFailed("no usable task edge (status " + status + ")");
+                            reset();
+                        } else {
+                            captureFailureLogged = false;
+                            if (picked != null) showSampledBackground(navigation, picked);
+                        }
                     });
                 }), discardCaptureBuffer(getHardwareBuffer));
                 synchronized (captures) {
@@ -578,16 +635,50 @@ public final class AppNavigationHooks {
                 captureListener = listenerConstructor.newInstance(callback);
                 int status = (Integer) captureLayers.invoke(null, build.invoke(builder), captureListener);
                 if (status != 0) { callback.cancel(); captures.remove(callback); }
-                if (status != 0) main.post(() -> { if (!paused && !closed && request == activeCapture && !recentsCached) reset(); });
+                if (status != 0) main.post(() -> {
+                    if (!paused && !closed && request == activeCapture && !recentsCached) {
+                        captureFailed("capture rejected (status " + status + ")");
+                        reset();
+                    }
+                });
             } catch (ReflectiveOperationException | RuntimeException error) {
                 if (callback != null) { callback.cancel(); captures.remove(callback); }
                 report(error); main.post(() -> { if (!paused && !closed && request == activeCapture && !recentsCached) reset(); });
             } finally {
-                root.release(); exclude.release();
+                root.release();
+                if (exclude != null) exclude.release();
             }
         }
 
+        void showSampledBackground(Rect area, int picked) {
+            int[] position = new int[2];
+            view.getLocationOnScreen(position);
+            int top = Math.max(0, area.top - position[1]);
+            if (top >= view.getHeight()) { reset(); return; }
+            if (sampledBackground == null || sampledInset != top || view.getBackground() != sampledBackground) {
+                restoreNavigationBackground();
+                originalBackground = view.getBackground();
+                sampledInset = top;
+                sampledFill = new ColorDrawable(picked);
+                sampledBackground = new InsetDrawable(sampledFill, 0, top, 0, 0);
+                setBackgroundPreservingPadding(sampledBackground);
+            } else sampledFill.setColor(picked);
+            color = picked;
+            try { applyIntensity.invoke(transitions(), Color.luminance(picked) > .5f ? 1f : 0f); }
+            catch (ReflectiveOperationException error) { report(error); }
+        }
+
         Object transitions() throws ReflectiveOperationException { return view.getClass().getField("mBarTransitions").get(view); }
+        void setBackgroundPreservingPadding(Drawable background) {
+            int start = view.getPaddingStart(), top = view.getPaddingTop();
+            int end = view.getPaddingEnd(), bottom = view.getPaddingBottom();
+            int left = view.getPaddingLeft(), right = view.getPaddingRight();
+            boolean relative = view.isPaddingRelative();
+            view.setBackground(background);
+            if (relative) view.setPaddingRelative(start, top, end, bottom);
+            else view.setPadding(left, top, right, bottom);
+        }
+
         void clearNavigationBackground() {
             if (!backgroundCleared) {
                 originalBackground = view.getBackground();
@@ -602,6 +693,12 @@ public final class AppNavigationHooks {
             restoreNavigationBackground();
         }
         void restoreNavigationBackground() {
+            if (sampledBackground != null) {
+                if (view.getBackground() == sampledBackground) setBackgroundPreservingPadding(originalBackground);
+                sampledBackground = null;
+                sampledFill = null;
+                originalBackground = null;
+            }
             if (backgroundCleared) {
                 if (view.getBackground() == null) view.setBackground(originalBackground);
                 originalBackground = null;
@@ -637,8 +734,31 @@ public final class AppNavigationHooks {
             catch (ReflectiveOperationException error) { report(error); }
         }
         void close() { attached = false; main.removeCallbacks(tick); reset(); }
+        void captureFailed(String reason) {
+            if (!captureFailureLogged) {
+                captureFailureLogged = true;
+                log.accept("Application navigation: " + reason, null);
+            }
+        }
         void report(Throwable error) {
             if (!errorLogged) { errorLogged = true; log.accept("Cannot sample application navigation background in SystemUI", error); }
+        }
+    }
+
+    private static Integer readEdgeColor(HardwareBuffer buffer, ColorSpace space) {
+        Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, space);
+        if (hardware == null) return null;
+        Bitmap readable = null;
+        try {
+            readable = hardware.copy(Bitmap.Config.ARGB_8888, false);
+            if (readable == null) return null;
+            int width = readable.getWidth();
+            int[] pixels = new int[width];
+            readable.getPixels(pixels, 0, width, 0, 0, width, 1);
+            return NavigationEdgeColor.pick(pixels);
+        } finally {
+            if (readable != null) readable.recycle();
+            hardware.recycle();
         }
     }
 }

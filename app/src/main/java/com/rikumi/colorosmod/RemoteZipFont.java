@@ -17,6 +17,7 @@ public final class RemoteZipFont {
     private static final int MAX_DIRECTORY = 8 * 1024 * 1024;
     public interface Progress { void update(long done, long total); }
     public static final class RangeUnsupported extends IOException {}
+    private static final class SuffixRangeUnsupported extends IOException {}
     public static final class Entry {
         public final String name;
         public final long size, compressedSize, crc, offset;
@@ -57,6 +58,8 @@ public final class RemoteZipFont {
         try {
             int status = connection.getResponseCode();
             if (status == 200) throw new RangeUnsupported();
+            if (start < 0 && (status == 400 || status == 416 || status == 501))
+                throw new SuffixRangeUnsupported();
             if (status != 206) throw new IOException("ZIP range request failed: " + status);
             String header = connection.getHeaderField("Content-Range");
             if (header == null || !header.matches("bytes [0-9]+-[0-9]+/[0-9]+"))
@@ -68,8 +71,10 @@ public final class RemoteZipFont {
                 snapshot.length = length;
                 snapshot.etag = connection.getHeaderField("ETag");
                 snapshot.modified = connection.getHeaderField("Last-Modified");
-                start = Math.max(0, length - TAIL_BYTES);
-                size = (int) (length - start);
+                if (start < 0) {
+                    start = Math.max(0, length - TAIL_BYTES);
+                    size = (int) (length - start);
+                }
             }
             if (length != snapshot.length || actualStart != start || end != start + size - 1)
                 throw new IOException("ZIP changed or range mismatch");
@@ -94,7 +99,15 @@ public final class RemoteZipFont {
     }
     public static Entry locate(String url, String name) throws IOException {
         Snapshot snapshot = new Snapshot();
-        byte[] tail = range(url, "bytes=-" + TAIL_BYTES, 0, 0, snapshot);
+        byte[] tail;
+        try {
+            tail = range(url, "bytes=-" + TAIL_BYTES, -1, 0, snapshot);
+        } catch (SuffixRangeUnsupported ignored) {
+            // Some release servers only accept explicit byte ranges.
+            range(url, "bytes=0-0", 0, 1, snapshot);
+            int size = (int) Math.min(snapshot.length, TAIL_BYTES);
+            tail = range(url, snapshot.length - size, size, snapshot);
+        }
         FontOperation.report(FontOperation.Step.PARSE_ZIP_DIRECTORY, name);
         int eocd = tail.length - 22;
         while (eocd >= 0 && (u32(tail, eocd) != 0x06054b50L

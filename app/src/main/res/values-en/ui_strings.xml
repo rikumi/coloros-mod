@@ -61,7 +61,9 @@
     <string name="ui_weight_800">"Extra bold (800)"</string>
     <string name="ui_weight_900">"Black (900)"</string>
     <string name="ui_statusbar_lyric">"Lyrics display"</string>
-    <string name="ui_statusbar_lyric_hint">"Requires player supporting ColorOS lyrics via MediaSession metadata.lyricInfo"</string>
+    <string name="ui_statusbar_lyric_hint">"Requires a player supporting the ColorOS lock screen lyrics data protocol"</string>
+    <string name="ui_statusbar_lyric_title_as_lyric">"Treat song title changes as lyrics"</string>
+    <string name="ui_statusbar_lyric_title_as_lyric_hint">"Treat title changes as lyrics when the track ID and other fields stay the same"</string>
     <string name="ui_statusbar_lyric_avoid">"Make room for third-party lyrics"</string>
     <string name="ui_statusbar_lyric_avoid_hint">"Hide clock if third-party overlay occupies the status bar area."</string>
     <string name="ui_fluid_cloud_percent">"Keep battery percentage with Live Alerts"</string>
@@ -76,6 +78,7 @@
     <string name="ui_float_count">"Change floating window limit"</string>
     <string name="ui_recents_hide_freeform">"Hide floating window apps in Recents"</string>
     <string name="ui_float_edge_hang">"Dock to edge to keep running"</string>
+    <string name="ui_float_keep_games_open">Prevent floating windows from auto-docking during games</string>
     <string name="ui_float_edge_mute">"Mute running edge-docked windows"</string>
     <string name="ui_float_visual">"Floating window appearance"</string>
     <string name="ui_float_white_bar">"White vertical bar for edge-docked"</string>

@@ -175,15 +175,16 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(
                 LocalNavigationEventDispatcherOwner provides navigationEventOwner,
             ) {
+                val accent = rememberColorOSAccent(context)
                 COUITheme(
-                    controller = remember {
+                    controller = remember(accent) {
                         ThemeController(
                             colorSchemeMode = ColorSchemeMode.System,
                             lightColors = lightColorScheme(
-                                primary = colorOSAccentColor(context, 0xFF00B4D8)
+                                primary = accent
                             ),
                             darkColors = darkColorScheme(
-                                primary = colorOSAccentColor(context, 0xFF00B4D8)
+                                primary = accent
                             ),
                         )
                     },
@@ -290,6 +291,7 @@ private val DESKTOP: List<SettingsItem> = listOf(
     SwitchItem("launcher_icon_pack_fallback_enabled", R.string.ui_launcher_icon_pack_fallback),
     RefreshIconCacheItem,
     GroupTitleItem(R.string.ui_long_press_menu),
+    SwitchItem("launcher_icon_edit_enabled", R.string.ui_launcher_icon_edit),
     SwitchItem("disable_launcher_secondary_menu_enabled", R.string.ui_disable_secondary_menu),
     SwitchItem("shrink_popup_menu", R.string.ui_shrink_popup, sliderKey = "popup_scale_percent", sliderMax = 20, sliderDefault = 10, sliderUnit = "%"),
     SwitchItem("popup_dynamic_blur_enabled", R.string.ui_popup_blur),
@@ -361,9 +363,6 @@ private val NOTIF: List<SettingsItem> = listOf(
     SwitchItem("notification_real_app_name_enabled", R.string.ui_notification_real_app_name),
     SwitchItem("notification_center_monochrome_icons_enabled", R.string.ui_notification_center_monochrome_icons,
         masterEnableAllowed = false),
-    SelectItem(XposedInit.KEY_NOTIFICATION_LAYOUT_STYLE, R.string.ui_notification_layout,
-        listOf(R.string.ui_notification_layout_default, R.string.ui_notification_layout_legacy, R.string.ui_notification_layout_relaxed),
-        defaultValue = XposedInit.NOTIFICATION_LAYOUT_STYLE_DEFAULT, masterManaged = true, masterEnabledValue = 2),
     GroupTitleItem(R.string.ui_statusbar_settings),
     SwitchItem("statusbar_monochrome_notification_icons_enabled", R.string.ui_statusbar_monochrome_notification_icons),
     SwitchItem("merge_dual_sim_signal", R.string.ui_merge_dual_sim),
@@ -381,10 +380,14 @@ private val NOTIF: List<SettingsItem> = listOf(
         masterManaged = true, masterEnabledValue = 2),
     SelectItem("status_bar_clock_weight", R.string.ui_statusbar_weight, listOf(R.string.ui_option_follow_system, R.string.ui_weight_100, R.string.ui_weight_200, R.string.ui_weight_300, R.string.ui_weight_400, R.string.ui_weight_500, R.string.ui_weight_600, R.string.ui_weight_700, R.string.ui_weight_800, R.string.ui_weight_900),
         masterManaged = true, masterEnabledValue = 6),
-    SelectItem("statusbar_lyric_mode", R.string.ui_statusbar_lyric,
-        listOf(R.string.ui_lyric_mode_off, R.string.ui_lyric_mode_notification),
-        masterManaged = true, masterEnabledValue = 1),
+    SwitchItem(XposedInit.KEY_STATUSBAR_LYRIC_ENABLED, R.string.ui_statusbar_lyric,
+        developerConfirmedSubtitle = R.string.ui_statusbar_lyric_hint,
+        masterManaged = true),
     SwitchItem("fluid_cloud_lyric_enabled", R.string.fluid_cloud_lyric, masterManaged = false),
+    SwitchItem(XposedInit.KEY_STATUSBAR_LYRIC_TITLE_AS_LYRIC_ENABLED,
+        R.string.ui_statusbar_lyric_title_as_lyric,
+        developerConfirmedSubtitle = R.string.ui_statusbar_lyric_title_as_lyric_hint,
+        masterManaged = false),
     SwitchItem("statusbar_lyric_avoid_third_party_enabled", R.string.ui_statusbar_lyric_avoid, developerConfirmedSubtitle = R.string.ui_statusbar_lyric_avoid_hint),
     SwitchItem("fluid_cloud_keep_percent_enabled", R.string.ui_fluid_cloud_percent),
 )
@@ -410,6 +413,7 @@ private val FLOATWINDOW: List<SettingsItem> = listOf(
     SwitchItem("recents_hide_freeform_enabled", R.string.ui_recents_hide_freeform),
     SwitchItem("recents_hide_closed_freeform_enabled", R.string.ui_recents_hide_closed_freeform, masterManaged = false),
     SwitchItem("float_window_edge_hang_enabled", R.string.ui_float_edge_hang),
+    SwitchItem(XposedInit.KEY_FLOAT_WINDOW_KEEP_GAMES_OPEN, R.string.ui_float_keep_games_open),
     SwitchItem("float_window_edge_hang_mute_enabled", R.string.ui_float_edge_mute),
     GroupTitleItem(R.string.ui_float_visual),
     SwitchItem(XposedInit.KEY_FLOAT_WINDOW_DISABLE_ROTATION_ANIMATION, R.string.ui_float_window_disable_rotation_animation),
@@ -510,7 +514,6 @@ private val PURIFICATION: List<SettingsItem> = listOf(
     SwitchItem("store_hide_update_recommendations", R.string.store_hide_update_recommendations),
     SwitchItem("store_clean_search", R.string.store_clean_search),
     GroupTitleItem(R.string.weather_group_weather),
-    SwitchItem("weather_horizontal_forecast", R.string.weather_horizontal_forecast),
     SwitchItem("weather_hide_air_quality", R.string.weather_hide_air_quality),
     SwitchItem("weather_hide_sun", R.string.weather_hide_sun),
     SwitchItem("weather_hide_cctv", R.string.weather_hide_cctv),
@@ -539,7 +542,7 @@ private val SYSTEM_FONTS: List<SettingsItem> = listOf(
         listOf(R.string.ui_font_default, R.string.ui_font_inter, R.string.ui_font_manrope, R.string.ui_font_figtree, R.string.ui_font_custom),
         optionValues = listOf(0, 1, 2, 4, 3)),
     SelectItem("system_font_mono", R.string.ui_system_font_mono, listOf(R.string.ui_font_default, R.string.ui_font_maple, R.string.ui_font_jetbrains, R.string.ui_font_fira, R.string.ui_font_cascadia, R.string.ui_font_custom), defaultValue = -1, optionValues = listOf(-1, 0, 1, 2, 3, 4)),
-    SelectItem("system_font_emoji", R.string.ui_system_font_emoji, listOf(R.string.ui_font_default, R.string.ui_font_emoji_apple, R.string.ui_font_emoji_joypixels, R.string.ui_font_emoji_twitter, R.string.ui_font_emoji_samsung, R.string.ui_font_emoji_noto_3d, R.string.ui_font_custom), defaultValue = com.rikumi.colorosmod.hooks.SystemFontHooks.DEFAULT_EMOJI, optionValues = listOf(0, 1, 2, 3, 4, 7, 8)),
+    SelectItem("system_font_emoji", R.string.ui_system_font_emoji, listOf(R.string.ui_font_default, R.string.ui_font_emoji_apple, R.string.ui_font_emoji_joypixels, R.string.ui_font_emoji_twitter, R.string.ui_font_emoji_samsung, R.string.ui_font_emoji_noto_3d, R.string.ui_font_custom), defaultValue = com.rikumi.colorosmod.hooks.SystemFontHooks.DEFAULT_EMOJI, optionValues = listOf(0, 1, 2, 3, 4, com.rikumi.colorosmod.hooks.SystemFontHooks.NOTO_3D_EMOJI, 8)),
     SwitchItem("system_font_disable_replacement", R.string.ui_system_font_disable_replacement, developerConfirmedSubtitle = R.string.ui_system_font_disable_replacement_hint),
     SwitchItem("system_font_mount_enabled", R.string.ui_system_font_mount_enabled),
     FontAppsItem(R.string.ui_system_font_mount_apps),
@@ -592,6 +595,19 @@ private val CATEGORY_GROUPS: List<List<Category>> = listOf(
 )
 private val CATEGORIES = CATEGORY_GROUPS.flatten()
 
+internal fun settingValueTypes(): Map<String, Class<*>> = buildMap {
+    CATEGORIES.flatMap { it.items }.forEach { item -> when (item) {
+        is SwitchItem -> {
+            put(item.key, Boolean::class.javaObjectType)
+            item.sliderKey?.let { put(it, Int::class.javaObjectType) }
+            item.colorKey?.let { put(it, Int::class.javaObjectType) }
+        }
+        is SelectItem -> put(item.key, Int::class.javaObjectType)
+        is FolderBlockItem -> put(item.key, Boolean::class.javaObjectType)
+        else -> Unit
+    } }
+}
+
 // "停用应用"使用独立页面；开关模型仍参与首页的一键启用和关闭。
 private const val DISABLED_APPS_ID = "disabled_apps"
 private const val HIDDEN_NOTIFICATIONS_ID = "hidden_notifications"
@@ -610,20 +626,25 @@ private data class SwitchGroup(val desc: Int?, val items: List<SettingsItem>)
 // 过滤出实际设置项(GroupTitleItem 只是分组标题, 无 key 不参与开关)。
 private val List<SettingsItem>.switches: List<SwitchItem> get() = filterIsInstance<SwitchItem>()
 
-// 分类/全局顶部“一键启用”所管理的项目；目录屏蔽项也属于可启用功能。
+// 页面显示与分类/全局“一键启用”共用条件，版本范围与功能 Hook 的限制保持一致。
 private val SettingsItem.availableOnDevice: Boolean
-    get() = when {
-        this is SelectItem && key == XposedInit.KEY_NOTIFICATION_LAYOUT_STYLE -> Build.VERSION.SDK_INT >= 36
-        this is SwitchItem && key == XposedInit.KEY_STACKED_SIGNAL_WIFI_RIGHT -> Build.VERSION.SDK_INT >= 37
-        this !is SwitchItem -> true
-        key == "qs_bg_brightness_enabled" || key == "qs_bg_opacity_enabled" -> Build.VERSION.SDK_INT >= 37
-        key == PlayStoreUpdatePolicy.KEY -> Build.VERSION.SDK_INT >= 37
-        key == XposedInit.KEY_DISABLE_LANDSCAPE_APP_ROTATION -> Build.VERSION.SDK_INT >= 37
-        key == XposedInit.KEY_FLOAT_WINDOW_DISABLE_ROTATION_ANIMATION -> Build.VERSION.SDK_INT >= 37
-        key == XposedInit.KEY_NOTIFICATION_ROUND_CLEAR_ALL_ENABLED -> Build.VERSION.SDK_INT >= 37
-        key == XposedInit.KEY_TABLET_LANDSCAPE_CUTOUT_INSETS_ENABLED -> TabletDevice.isTablet()
+    get() = when (settingKey) {
+        // LauncherIconPackFallbackHooks 仅接管 ColorOS 15 的图标合成实现。
+        "launcher_icon_pack_fallback_enabled" -> Build.VERSION.SDK_INT == 35
+        XposedInit.KEY_STACKED_SIGNAL_WIFI_RIGHT,
+        "qs_bg_brightness_enabled", "qs_bg_opacity_enabled",
+        PlayStoreUpdatePolicy.KEY,
+        XposedInit.KEY_DISABLE_LANDSCAPE_APP_ROTATION,
+        XposedInit.KEY_FLOAT_WINDOW_DISABLE_ROTATION_ANIMATION,
+        XposedInit.KEY_NOTIFICATION_ROUND_CLEAR_ALL_ENABLED -> Build.VERSION.SDK_INT >= 37
+        "launcher_icon_contour_enabled", "launcher_widget_contour_enabled",
+        ChargingInfoHooks.KEY -> Build.VERSION.SDK_INT >= 33
+        MonetBlack.KEY -> Build.VERSION.SDK_INT >= 34
+        "system_font_zh", "system_font_latin", "system_font_mono", "system_font_emoji",
+        "system_font_disable_replacement", "system_font_mount_enabled" -> Build.VERSION.SDK_INT >= 29
+        XposedInit.KEY_TABLET_LANDSCAPE_CUTOUT_INSETS_ENABLED -> TabletDevice.isTablet()
         else -> true
-    }
+    } && (this !is FontAppsItem || Build.VERSION.SDK_INT >= 29)
 
 private val List<SettingsItem>.masterItems: List<SettingsItem>
     get() = filter { it.availableOnDevice }.filter {
@@ -887,7 +908,8 @@ private fun DetailPane(
     showBack: Boolean = true,
 ) {
     when (targetId) {
-        ABOUT_PAGE -> AboutScreen(onBack = { navigate(null) }, onOpenLicenses = { navigate(LICENSES_PAGE) }, showBack = showBack)
+        ABOUT_PAGE -> AboutScreen(onBack = { navigate(null) }, onOpenLicenses = { navigate(LICENSES_PAGE) },
+            showBack = showBack, onSettingsImported = onItemChanged)
         LICENSES_PAGE -> OpenSourceScreen(onBack = { navigate(ABOUT_PAGE) })
         HIDDEN_LAUNCHER_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("hidden_apps") })
         NAVIGATION_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("navigation") }, navigationApplications = true)
@@ -954,6 +976,16 @@ private fun HomeScreen(
                 .padding(padding)
                 ,
         ) {
+            if (Build.VERSION.SDK_INT < 35) {
+                item(key = "unsupported_system_warning") {
+                    SettingsWarningCard {
+                        io.github.suqi8.coui.kmp.basic.BasicComponent(
+                            title = ctx.getString(R.string.ui_system_version_unsupported,
+                                Build.VERSION.RELEASE.substringBefore('.')),
+                        )
+                    }
+                }
+            }
             if (xposedStatus.hasNotice) {
                 item(key = "scope_warning") { ScopeWarningCard(xposedStatus) }
             }
@@ -1019,11 +1051,13 @@ private fun HomeScreen(
 private fun CategoryMasterToggle(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    developerConfirmedSubtitle: String? = null,
 ) {
     SettingsMasterToggle(
         checked = checked,
         title = androidx.compose.ui.res.stringResource(if (checked) CATEGORY_MASTER_TITLE_ON else MASTER_TITLE_OFF),
         onCheckedChange = onCheckedChange,
+        developerConfirmedSubtitle = developerConfirmedSubtitle,
     )
 }
 
@@ -1094,6 +1128,8 @@ private fun CategoryScreen(
                     CategoryMasterToggle(
                         checked = masterChecked,
                         onCheckedChange = onMasterChange,
+                        developerConfirmedSubtitle = if (category.id == "purification")
+                            ctx.getString(R.string.purification_master_subtitle) else null,
                     )
                 }
             }
@@ -1578,23 +1614,14 @@ internal fun Context.settingsPrefs(): SharedPreferences {
     SettingsProvider.migrateKeyguardClockSpacing(this, de)
     SettingsProvider.migrateLauncherIconFontSize(this, de)
     SettingsProvider.migrateLauncherFolderCornerRadius(this, de)
-    if (!de.contains("statusbar_lyric_mode")
-            && (de.contains("statusbar_lyric_enabled") || de.contains("fluid_cloud_lyric_enabled"))) {
-        val mode = when {
-            !de.getBoolean("statusbar_lyric_enabled", false) -> 0
-            de.getBoolean("fluid_cloud_lyric_enabled", false) -> 2
-            de.getBoolean("statusbar_lyric_enabled", false) -> 1
-            else -> 0
+    // 旧版下拉菜单的 int 模式迁移为布尔主开关；“显示在流体云”迁移为独立实验性开关。
+    if (de.contains("statusbar_lyric_mode")) {
+        val mode = de.getInt("statusbar_lyric_mode", -1)
+        val editor = de.edit().remove("statusbar_lyric_mode")
+        if (!de.contains("statusbar_lyric_enabled")) editor.putBoolean("statusbar_lyric_enabled", mode > 0)
+        if (mode == 2 && !de.contains("fluid_cloud_lyric_enabled")) {
+            editor.putBoolean("fluid_cloud_lyric_enabled", true)
         }
-        if (de.edit().putInt("statusbar_lyric_mode", mode)
-                .remove("statusbar_lyric_enabled").remove("fluid_cloud_lyric_enabled").commit()) {
-            SettingsProvider.notifySettingsChanged(this)
-        }
-    }
-    // 旧版下拉菜单的“显示在流体云”迁移为独立实验性开关；一键启用不管理该开关。
-    if (de.getInt("statusbar_lyric_mode", -1) == 2) {
-        val editor = de.edit().putInt("statusbar_lyric_mode", 1)
-        if (!de.contains("fluid_cloud_lyric_enabled")) editor.putBoolean("fluid_cloud_lyric_enabled", true)
         if (editor.commit()) SettingsProvider.notifySettingsChanged(this)
     }
     if (!de.contains("signal_network_type_mode") && de.contains("separate_network_type")) {
@@ -1817,32 +1844,45 @@ private fun softRebootSystem(ctx: Context) {
     })
 }
 
-internal fun colorOSAccentColor(context: Context, fallback: Long): Color {
-    return try {
-        // 首选: SystemUI 计算并缓存的 ColorOS 主题色。
-        val accent = Settings.Secure.getString(context.contentResolver, "sysui_type_accent_color")
-        val hex = when {
-            !accent.isNullOrBlank() -> accent
-            else -> colorOSMonetAccent(context)
+@Composable
+private fun rememberColorOSAccent(context: Context): Color {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val configuration = LocalConfiguration.current
+    var accent by remember(context) { mutableStateOf(colorOSAccentColor(context, 0xFF00B4D8)) }
+    androidx.compose.runtime.DisposableEffect(context, lifecycleOwner, configuration) {
+        fun refresh() { accent = colorOSAccentColor(context, 0xFF00B4D8) }
+        val observer = object : android.database.ContentObserver(Handler(context.mainLooper)) {
+            override fun onChange(selfChange: Boolean) = refresh()
         }
-        if (hex.isNullOrBlank()) Color(fallback) else Color(android.graphics.Color.parseColor(hex))
-    } catch (t: Throwable) {
-        Color(fallback)
+        for (key in arrayOf("sysui_type_accent_color", "theme_customization_overlay_packages")) {
+            runCatching { context.contentResolver.registerContentObserver(Settings.Secure.getUriFor(key), false, observer) }
+        }
+        val lifecycleObserver = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) refresh()
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        refresh()
+        onDispose {
+            context.contentResolver.unregisterContentObserver(observer)
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+        }
     }
+    return accent
 }
 
-private fun colorOSMonetAccent(context: Context): String? {
-    return try {
-        val raw = Settings.Secure.getString(context.contentResolver, "theme_customization_overlay_packages")
-            ?: return null
-        val json = JSONObject(raw)
-        // 优先 accent_color, 其次 system_palette; 二者均是无 "#" 前缀的 hex。
-        val value = json.optString("android.theme.customization.accent_color")
-            .ifEmpty { json.optString("android.theme.customization.system_palette") }
-        if (value.isBlank()) null else "#" + value.trimStart('#')
-    } catch (t: Throwable) {
-        null
+internal fun colorOSAccentColor(context: Context, fallback: Long): Color {
+    // A restricted vendor setting must not prevent the public palette/resource fallback.
+    val cached = runCatching {
+        Settings.Secure.getString(context.contentResolver, "sysui_type_accent_color")
+    }.getOrNull()
+    SystemAccentColors.parse(cached)?.let { return Color(it) }
+    val palette = runCatching {
+        JSONObject(Settings.Secure.getString(context.contentResolver, "theme_customization_overlay_packages") ?: "{}")
+    }.getOrNull()
+    for (key in arrayOf("android.theme.customization.accent_color", "android.theme.customization.system_palette")) {
+        SystemAccentColors.parse(palette?.optString(key))?.let { return Color(it) }
     }
+    return runCatching { Color(context.getColor(android.R.color.system_accent1_500)) }.getOrElse { Color(fallback) }
 }
 
 internal fun runRoot(command: String): String? {

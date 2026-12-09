@@ -79,14 +79,12 @@ public class XposedInit extends XposedModule {
     public static final String KEY_DISABLE_LAUNCHER_SECONDARY_MENU_ENABLED = "disable_launcher_secondary_menu_enabled";
     public static final String KEY_FLOAT_WINDOW_COUNT_ENABLED = "float_window_count_enabled";
     public static final String KEY_FLOAT_WINDOW_COUNT = "float_window_count";
+    public static final String KEY_FLOAT_WINDOW_KEEP_GAMES_OPEN = "float_window_keep_games_open";
     public static final String KEY_QS_CARRIER_ENABLED = "qs_carrier_enabled";
     public static final String KEY_QS_TOPMARGIN_ENABLED = "qs_topmargin_enabled";
     public static final String KEY_NOTIFICATION_SUBTITLE_ENABLED = "notification_subtitle_enabled";
     public static final String KEY_NOTIFICATION_PADDING_ENABLED = "notification_padding_enabled";
     public static final String KEY_NOTIFICATION_ROUND_CLEAR_ALL_ENABLED = "notification_round_clear_all_enabled";
-    public static final String KEY_NOTIFICATION_LAYOUT_STYLE =
-            "notification_layout_style";
-    public static final int NOTIFICATION_LAYOUT_STYLE_DEFAULT = 2;
 
     public static final String KEY_NOTIFICATION_SWIPE_TO_DISMISS_ENABLED =
             "notification_swipe_to_dismiss_enabled";
@@ -332,9 +330,12 @@ public class XposedInit extends XposedModule {
     public static final int STATUSBAR_LYRIC_MODE_OFF = 0;
     public static final int STATUSBAR_LYRIC_MODE_NOTIFICATION = 1;
     public static final int STATUSBAR_LYRIC_MODE_LIVE_ALERTS = 2;
-    // 旧版本状态栏歌词设置，升级迁移完成后不再写入。
+    // 状态栏歌词主开关; 旧版使用 statusbar_lyric_mode(int), 由设置页迁移为本键。
     public static final String KEY_STATUSBAR_LYRIC_ENABLED = "statusbar_lyric_enabled";
     public static final String KEY_FLUID_CLOUD_LYRIC_ENABLED = "fluid_cloud_lyric_enabled";
+    // 魅族歌词能力: 将同一曲目下 TITLE 的逐句变化视为当前歌词。
+    public static final String KEY_STATUSBAR_LYRIC_TITLE_AS_LYRIC_ENABLED =
+            "statusbar_lyric_title_as_lyric_enabled";
     // 第三方状态栏歌词避让: 第三方悬浮窗左上角进入状态栏区域时隐藏系统时钟。
     public static final String KEY_STATUSBAR_LYRIC_AVOID_THIRD_PARTY_ENABLED =
             "statusbar_lyric_avoid_third_party_enabled";
@@ -548,7 +549,6 @@ public class XposedInit extends XposedModule {
             com.rikumi.colorosmod.hooks.FingerprintRingHooks.refresh();
             GestureHooks.onGestureTouchSettingsChanged();
             com.rikumi.colorosmod.hooks.AppNavigationHooks.onSettingsChanged();
-            com.rikumi.colorosmod.hooks.LegacyNotificationLayoutHooks.onSettingsSnapshotPublished();
             QsHooks.onCornerRadiusSettingsChanged();
             QsHooks.onBackgroundSettingsChanged();
             com.rikumi.colorosmod.hooks.SliderActiveCornersHooks.refresh();
@@ -777,7 +777,6 @@ public class XposedInit extends XposedModule {
             com.rikumi.colorosmod.hooks.NotificationBackgroundBrightnessHooks.cleanupForHotReload();
             com.rikumi.colorosmod.hooks.RoundNotificationClearAllHooks.cleanupForHotReload();
             com.rikumi.colorosmod.hooks.BouncerBackgroundBrightnessHooks.cleanup();
-            com.rikumi.colorosmod.hooks.LegacyNotificationLayoutHooks.cleanupForHotReload();
             try { AncTileHooks.cleanupForHotReload(); }
             catch (Throwable t) { log("anc hot reload cleanup failed: " + t); }
             try { StatusBarLyricHooks.cleanupForHotReload(); }
@@ -1301,6 +1300,7 @@ public class XposedInit extends XposedModule {
             com.rikumi.colorosmod.hooks.SystemFontHooks.hook(lpparam);
             // system_server: 承载"贴边最小化"的真正提交逻辑(com.android.server.wm.FlexibleTaskController)
             SystemServerHooks.hookFloatWindowEdgeHangSystemServer(lpparam);
+            com.rikumi.colorosmod.hooks.FloatWindowGameAutoDockHooks.hook(lpparam.classLoader);
             // system_server: 贴边挂机静音, 走系统多应用音量通道
             SystemServerHooks.hookFloatWindowEdgeHangMute(lpparam);
             // system_server: 横屏应用小窗保持比例(com.android.server.wm.FlexibleTaskController)
@@ -1371,18 +1371,12 @@ public class XposedInit extends XposedModule {
 
     // 跨进程读取 int 设置(如滑条值), 通道与 readBool 相同; Provider 里不存在的键回落到 def。
     public static int readInt(String key, int def) {
-        // 0 selects the native layout; the feature's default is the relaxed layout (2).
-        if (KEY_NOTIFICATION_LAYOUT_STYLE.equals(key) && android.os.Build.VERSION.SDK_INT < 36)
-            return 0;
         Object v = settingsValue(key);
         if (v instanceof Number) return ((Number) v).intValue();
         return def;
     }
 
     public static int readIntCached(String key, int def) {
-        // 0 selects the native layout; the feature's default is the relaxed layout (2).
-        if (KEY_NOTIFICATION_LAYOUT_STYLE.equals(key) && android.os.Build.VERSION.SDK_INT < 36)
-            return 0;
         Integer snapshot = sSnapshot.get(key);
         if (snapshot != null) return snapshot;
         Object[] cached = sCache.get(key);

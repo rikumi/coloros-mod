@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="weather_horizontal_forecast">Horizontal daily forecast</string>
     <string name="weather_hide_air_quality">Hide air quality</string>
     <string name="weather_hide_sun">Hide sunrise and sunset</string>
     <string name="weather_hide_cctv">Hide CCTV forecast</string>
@@ -24,4 +23,5 @@
     <string name="weather_hide_voice">Hide weather voice broadcast button</string>
     <string name="weather_navigation_padding">Add bottom navigation area padding</string>
     <string name="weather_legacy_buttons">Restore legacy button layout</string>
+    <string name="purification_master_subtitle">We recommend also disabling each app’s recommendations and service switches</string>
 </resources>

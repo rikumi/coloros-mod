@@ -1,7 +1,6 @@
 package com.rikumi.colorosmod.hooks;
 
 import static com.rikumi.colorosmod.XposedInit.*;
-import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
@@ -9,7 +8,6 @@ import android.view.Gravity;
 import android.widget.LinearLayout;
 import android.view.ViewGroup;
 import android.widget.TextView;
-import com.rikumi.colorosmod.R;
 import com.rikumi.colorosmod.xposed.XC_LoadPackage;
 import com.rikumi.colorosmod.xposed.XC_MethodHook;
 import com.rikumi.colorosmod.xposed.XposedBridge;
@@ -18,16 +16,16 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.WeakHashMap;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /** Change only the presentation of the ROM's About device specifications. */
 public final class AboutDeviceMarketingHooks {
     public static final String KEY = "about_device_hide_marketing_enabled";
     private static final String INFO = "com.oplus.settings.feature.deviceinfo.";
+    private static final java.util.Set<String> ITEM_TYPES = java.util.Set.of(
+            "DeviceBatteryCapacityItemPreference", "DeviceCameraInfoItemPreference", "DeviceChargeInfoItemPreference",
+            "DeviceScreenInfoItemPreference", "DeviceBatteryAndChargeInfoItemPreference", "DeviceInfoItemJumpPreference");
     private static final String[] PLATFORM_KEYS = {
             "tidal_architecture", "tidal_architecture_other", "tidal_architecture_humming" };
-    private static final Pattern POWER = Pattern.compile("(?<![\\d.,])(\\d+(?:[.,]\\d+)?)\\s*[wWＷ](?![A-Za-z])");
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Map<Object, Boolean> preferences = new WeakHashMap<>();
     private static final Map<Object, Boolean> platforms = new WeakHashMap<>();
@@ -36,35 +34,46 @@ public final class AboutDeviceMarketingHooks {
     private static boolean active = true, settingVisibility;
     private static final Runnable REFRESH = AboutDeviceMarketingHooks::refresh;
 
-    private static boolean enabled() { return active && readBoolCached(KEY, false); }
+    static boolean enabled() { return active && readBoolCached(KEY, false); }
 
     public static void hook(XC_LoadPackage.LoadPackageParam lp) {
+        AboutDeviceMarketingSources.hook(lp.classLoader);
         for (String name : new String[]{ "DeviceBatteryCapacityItemPreference", "DeviceCameraInfoItemPreference",
                 "DeviceChargeInfoItemPreference", "DeviceScreenInfoItemPreference",
                 "DeviceBatteryAndChargeInfoItemPreference", "DeviceInfoItemJumpPreference" }) {
             try {
                 Class<?> preference = XposedHelpers.findClass(INFO + name, lp.classLoader);
-                XposedBridge.hookAllMethods(preference, "onBindViewHolder", new XC_MethodHook() {
+                hookBinding(preference, new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam p) {
+                        if (!handlesPreference(p.thisObject, preference)) return;
                         View root = (View) XposedHelpers.getObjectField(p.args[0], "itemView");
+                        AboutDeviceMarketingSources.enter(kind(p.thisObject, name), root.getContext());
                         Binding old = bindings.remove(root);
                         if (old != null) old.restore();
                     }
                     @Override protected void afterHookedMethod(MethodHookParam p) {
-                        if (p.hasThrowable()) return;
-                        if (name.equals("DeviceInfoItemJumpPreference") && !"cpu_info".equals(
-                                XposedHelpers.callMethod(p.thisObject, "getKey"))) return;
-                        preferences.put(p.thisObject, Boolean.TRUE);
-                        if (!enabled()) return;
-                        View root = (View) XposedHelpers.getObjectField(p.args[0], "itemView");
-                        Binding binding = new Binding();
+                        if (!handlesPreference(p.thisObject, preference)) return;
                         try {
-                            apply(name, root, lp.classLoader, binding);
-                            bindings.put(root, binding);
-                        } catch (Throwable error) {
-                            binding.restore();
-                            log("about device marketing bind: " + error);
-                        }
+                            if (p.hasThrowable()) return;
+                            String kind = name;
+                            if (name.equals("DeviceInfoItemJumpPreference")) {
+                                String key = String.valueOf(XposedHelpers.callMethod(p.thisObject, "getKey"));
+                                if (screenKey(key)) kind = "DeviceScreenInfoItemPreference";
+                                else if (key.equals("battery_capacity")) kind = "DeviceBatteryCapacityItemPreference";
+                                else if (!key.equals("cpu_info")) return;
+                            }
+                            preferences.put(p.thisObject, Boolean.TRUE);
+                            if (!enabled()) return;
+                            View root = (View) XposedHelpers.getObjectField(p.args[0], "itemView");
+                            Binding binding = new Binding();
+                            try {
+                                apply(kind, root, binding);
+                                bindings.put(root, binding);
+                            } catch (Throwable error) {
+                                binding.restore();
+                                log("about device marketing bind: " + error);
+                            }
+                        } finally { AboutDeviceMarketingSources.exit(); }
                     }
                 });
             } catch (Throwable error) { log("about device marketing unavailable: " + name + ": " + error); }
@@ -111,14 +120,51 @@ public final class AboutDeviceMarketingHooks {
         } catch (Throwable error) { log("about device marketing platform visibility: " + error); }
     }
 
-    private static void apply(String name, View root, ClassLoader loader, Binding binding) throws Exception {
-        switch (name) {
-            case "DeviceInfoItemJumpPreference" -> {
-                TextView cpu = text(root, "assignment");
-                if (cpu != null && cpu.getText() != null) {
-                    binding.text(cpu, cpu.getText().toString().replaceAll("®[\\uFE0E\\uFE0F]?", ""));
-                }
+    private static void hookBinding(Class<?> preference, XC_MethodHook callback) {
+        // Some ROMs put the entire binding implementation on a shared base class.
+        for (Class<?> owner = preference; owner != null; owner = owner.getSuperclass()) {
+            boolean found = false;
+            for (java.lang.reflect.Method method : owner.getDeclaredMethods()) {
+                if (!method.getName().equals("onBindViewHolder") || method.getParameterCount() != 1) continue;
+                XposedBridge.deoptimize(method);
+                XposedBridge.hookMethod(method, callback);
+                found = true;
             }
+            if (found) return;
+        }
+    }
+
+    private static boolean handlesPreference(Object instance, Class<?> target) {
+        for (Class<?> type = instance.getClass(); type != null; type = type.getSuperclass()) {
+            if (type == target) return true;
+            if (type.getName().startsWith(INFO) && ITEM_TYPES.contains(type.getSimpleName())) return false;
+        }
+        return false;
+    }
+
+    private static boolean screenKey(String key) {
+        return java.util.Set.of("screen", "screen_info", "screen_size", "screen_specs", "screen_physics_size", "device_screen_info",
+                "device_screen_size", "display_info", "display_size").contains(key);
+    }
+
+    private static String kind(Object preference, String name) {
+        return switch (name) {
+            case "DeviceBatteryCapacityItemPreference" -> "battery";
+            case "DeviceCameraInfoItemPreference" -> "camera";
+            case "DeviceChargeInfoItemPreference" -> "charge";
+            case "DeviceScreenInfoItemPreference" -> "screen";
+            case "DeviceBatteryAndChargeInfoItemPreference" -> "battery_charge";
+            case "DeviceInfoItemJumpPreference" -> {
+                String key = String.valueOf(XposedHelpers.callMethod(preference, "getKey"));
+                yield screenKey(key) ? "screen" : key.equals("battery_capacity") ? "battery"
+                        : key.equals("cpu_info") ? "cpu" : "other";
+            }
+            default -> "other";
+        };
+    }
+
+    private static void apply(String name, View root, Binding binding) {
+        switch (name) {
             case "DeviceBatteryAndChargeInfoItemPreference" -> {
                 binding.parameterStyle(text(root, "device_charge_specs"));
             }
@@ -160,56 +206,24 @@ public final class AboutDeviceMarketingHooks {
             }
             case "DeviceChargeInfoItemPreference" -> {
                 TextView wired = text(root, "text_wired_charging"), wireless = text(root, "text_wireless_charging");
-                String first = visiblePower(wired), second = visiblePower(wireless);
-                if (first == null && second == null) return;
-                Context module = root.getContext().createPackageContext(MODULE_PACKAGE, Context.CONTEXT_IGNORE_SECURITY)
-                        .createConfigurationContext(root.getResources().getConfiguration());
-                ArrayList<String> parts = new ArrayList<>();
-                if (first != null) parts.add(module.getString(R.string.ui_about_device_wired_power, first));
-                if (second != null) parts.add(module.getString(R.string.ui_about_device_wireless_power, second));
-                TextView target = first != null ? wired : wireless;
-                // Preserve an unfamiliar or redacted native value instead of silently dropping it.
-                TextView other = target == wired ? wireless : wired;
-                if (other != null && other.getVisibility() == View.VISIBLE && visiblePower(other) == null) return;
-                binding.text(target, String.join(" / ", parts));
-                binding.hide(other);
+                // The native formatter has already supplied the plain, localized power values.
+                if (!visible(wired) || !visible(wireless)
+                        || !AboutDeviceMarketingSources.powerPrepared(false)
+                        || !AboutDeviceMarketingSources.powerPrepared(true)) return;
+                binding.text(wired, wired.getText() + " / " + wireless.getText());
+                binding.hide(wireless);
             }
-            case "DeviceScreenInfoItemPreference" -> {
-                Context host = root.getContext();
-                Class<?> settings = XposedHelpers.findClass("com.oplus.settings.utils.SettingsUtils", loader);
-                if (Boolean.TRUE.equals(XposedHelpers.callStaticMethod(settings, "isPhoneInfoEncryption", host))) return;
-                Class<?> info = XposedHelpers.findClass(INFO + "DeviceInfoUtils", loader);
-                Object size = XposedHelpers.callStaticMethod(info, "getDisplayScreenPhysicString", host);
-                if (size instanceof String value && !value.isBlank()) {
-                    binding.text(text(root, "text_size"), value);
-                    binding.hide(find(root, "text_eye"));
-                }
-            }
+            case "DeviceScreenInfoItemPreference" -> binding.hide(find(root, "text_eye"));
         }
     }
 
-    static String wattage(CharSequence value) {
-        if (value == null) return null;
-        Matcher match = POWER.matcher(value);
-        return match.find() ? match.group(1) + "W" : null;
+    private static boolean visible(TextView view) {
+        return view != null && view.getVisibility() == View.VISIBLE
+                && view.getText() != null && view.getText().length() > 0;
     }
 
     static CharSequence singleLine(CharSequence value) {
         return value == null ? null : value.toString().replaceAll("\\h*\\R[\\h\\v]*", " ");
-    }
-
-    static String cameraDescription(CharSequence original) {
-        CharSequence line = singleLine(original);
-        if (line == null) return null;
-        String value = line.toString().replaceAll("(?<=\\d)00\\h*[万萬](?:像素|畫素)", "MP");
-        Matcher repeated = Pattern.compile("(?<![\\d.])(\\d+(?:\\.\\d+)?MP)(?:\\h*[+＋]\\h*\\1(?=\\h*(?:[+＋]|$)))+").matcher(value);
-        StringBuffer compact = new StringBuffer();
-        while (repeated.find()) {
-            String replacement = repeated.group(1) + "×" + repeated.group().split("[+＋]").length;
-            repeated.appendReplacement(compact, Matcher.quoteReplacement(replacement));
-        }
-        repeated.appendTail(compact);
-        return compact.toString();
     }
 
     static String rearFirst(String first, String second, String rearLabel) {
@@ -220,12 +234,8 @@ public final class AboutDeviceMarketingHooks {
     private static String cameraValue(TextView label, View row) {
         if (label == null || label.getVisibility() != View.VISIBLE
                 || (row != null && row.getVisibility() != View.VISIBLE)) return null;
-        String value = cameraDescription(label.getText());
+        String value = label.getText() == null ? null : label.getText().toString();
         return value == null || value.isBlank() ? null : value;
-    }
-
-    private static String visiblePower(TextView view) {
-        return view != null && view.getVisibility() == View.VISIBLE ? wattage(view.getText()) : null;
     }
 
     private static View find(View root, String name) {
@@ -343,6 +353,7 @@ public final class AboutDeviceMarketingHooks {
     private static void refresh() {
         for (Binding binding : bindings.values()) binding.restore();
         bindings.clear();
+        AboutDeviceMarketingSources.refresh();
         for (var entry : new ArrayList<>(softwareVersions.entrySet())) {
             try {
                 CharSequence value = entry.getValue();
@@ -363,6 +374,7 @@ public final class AboutDeviceMarketingHooks {
         MAIN.removeCallbacks(REFRESH);
         refresh();
         platforms.clear(); preferences.clear(); softwareVersions.clear();
+        AboutDeviceMarketingSources.cleanup();
     }
     private AboutDeviceMarketingHooks() {}
 }

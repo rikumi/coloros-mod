@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="weather_horizontal_forecast">多日天气预报横向布局</string>
     <string name="weather_hide_air_quality">隐藏空气质量</string>
     <string name="weather_hide_sun">隐藏日出日落</string>
     <string name="weather_hide_cctv">隐藏央视天气预报</string>
@@ -24,4 +23,5 @@
     <string name="weather_hide_voice">去除语音播报天气按钮</string>
     <string name="weather_navigation_padding">补齐底部导航区域边距</string>
     <string name="weather_legacy_buttons">恢复旧版按钮布局</string>
+    <string name="purification_master_subtitle">建议同时关闭各应用的推荐功能和服务开关</string>
 </resources>

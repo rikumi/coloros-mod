@@ -29,6 +29,17 @@ final class MonetBlackPalette {
             }
         }
         if (entries.isEmpty()) throw new IOException("Empty Monet palette");
+        // Mode-named framework colors have a fixed value even when requested in the
+        // opposite mode. An OEM's night resource can otherwise beat our default entry.
+        for (Entry entry : List.copyOf(entries)) {
+            if (!entry.target().equals("android") || !entry.type().equals("color")
+                    || !entry.name().startsWith("system_") || entry.configuration() != null
+                    || !(entry.name().endsWith("_dark") || entry.name().endsWith("_light"))) continue;
+            for (String mode : List.of("night", "notnight")) {
+                if (keys.add(String.join("\t", entry.target(), entry.type(), entry.name(), mode)))
+                    entries.add(new Entry(entry.target(), entry.type(), entry.name(), mode, entry.value()));
+            }
+        }
         return entries;
     }
     private MonetBlackPalette() {}

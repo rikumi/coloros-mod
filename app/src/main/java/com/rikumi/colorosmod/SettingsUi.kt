@@ -238,6 +238,11 @@ internal fun SettingsCard(
 }
 
 @Composable
+internal fun SettingsWarningCard(content: @Composable ColumnScope.() -> Unit) {
+    SettingsCard(backgroundColor = Color(0xFFFFBE0A).copy(alpha = 0.18f), content = content)
+}
+
+@Composable
 internal fun SettingsCardRow(
     first: Boolean,
     last: Boolean,
@@ -567,10 +572,6 @@ internal fun SettingsGroup(
                     is SelectItem -> {
                         SettingsSelectRow(item = item, prefs = prefs, ctx = ctx, version = version,
                             onItemChanged = onItemChanged)
-                        if (item.key == XposedInit.KEY_NOTIFICATION_LAYOUT_STYLE) {
-                            SettingsItemDivider()
-                            NotificationLayoutTestRow(ctx)
-                        }
                     }
                     is RefreshIconCacheItem -> RefreshIconCacheRow(ctx)
                     is WifiBssidItem -> WifiBssidGroup(ctx, onOpenWifi)
@@ -652,43 +653,6 @@ internal fun SettingsSelectGroup(
             SettingsSelectRow(item = item, prefs = prefs, ctx = ctx, version = version)
         }
     }
-}
-
-@Composable
-private fun NotificationLayoutTestRow(ctx: Context) {
-    val scope = rememberCoroutineScope()
-    var sending by remember { mutableStateOf(false) }
-    fun send() {
-        if (sending) return
-        sending = true
-        scope.launch {
-            try {
-                val sent = withContext(Dispatchers.IO) { NotificationLayoutPreview.send(ctx) }
-                if (!sent) android.widget.Toast.makeText(ctx,
-                    R.string.ui_notification_layout_test_failed, android.widget.Toast.LENGTH_SHORT).show()
-            } finally { sending = false }
-        }
-    }
-    val permission = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) send()
-        else android.widget.Toast.makeText(ctx,
-            R.string.ui_notification_layout_test_failed, android.widget.Toast.LENGTH_SHORT).show()
-    }
-    SettingsActionCell(
-        title = androidx.compose.ui.res.stringResource(R.string.ui_send_test_notification),
-        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-        onClick = {
-            if (!sending) {
-                if (android.os.Build.VERSION.SDK_INT >= 33
-                    && ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                } else send()
-            }
-        },
-    )
 }
 
 @Composable

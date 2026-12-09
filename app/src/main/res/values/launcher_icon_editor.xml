@@ -1,0 +1,17 @@
+<resources>
+    <string name="icon_editor_no_packs">未找到图标包</string>
+    <string name="icon_editor_open_error">打开图标选择器失败</string>
+    <string name="icon_editor_pack_error">读取图标包失败</string>
+    <string name="icon_editor_load_error">加载图标失败</string>
+    <string name="icon_editor_choose">选择图标</string>
+    <string name="icon_editor_mask">套用当前图标包遮罩</string>
+    <string name="icon_editor_search">搜索图标</string>
+    <string name="icon_editor_loading">加载中…</string>
+    <string name="icon_editor_no_icons">未找到图标</string>
+    <string name="icon_editor_count">%1$d 个图标</string>
+    <string name="ui_launcher_icon_edit">优化桌面图标编辑功能</string>
+    <string name="icon_editor_system_theme">系统默认主题</string>
+    <string name="icon_editor_original">原始自适应图标</string>
+    <string name="icon_editor_choose_file">选择文件</string>
+    <string name="icon_editor_file_advice">建议选择方形图标文件</string>
+</resources>

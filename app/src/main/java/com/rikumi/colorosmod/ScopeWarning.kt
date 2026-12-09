@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
 import androidx.compose.runtime.*
-import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -92,12 +92,7 @@ internal fun ScopeWarningCard(status: XposedConnectionStatus) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var opening by remember { mutableStateOf(false) }
-    val background = if (status == XposedConnectionStatus.MissingScopes) {
-        Color(0xFFFFBE0A).copy(alpha = 0.18f)
-    } else {
-        null
-    }
-    SettingsCard(backgroundColor = background) {
+    val row: @Composable ColumnScope.() -> Unit = {
         SettingsCategoryRow(
             icon = null,
             title = context.getString(title),
@@ -111,5 +106,10 @@ internal fun ScopeWarningCard(status: XposedConnectionStatus) {
                 }
             },
         )
+    }
+    if (status == XposedConnectionStatus.MissingScopes) {
+        SettingsWarningCard(content = row)
+    } else {
+        SettingsCard(content = row)
     }
 }

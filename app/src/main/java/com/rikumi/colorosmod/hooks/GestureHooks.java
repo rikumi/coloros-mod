@@ -401,7 +401,7 @@ public final class GestureHooks {
             state = new GestureTouchWindowState();
             GESTURE_TOUCH_WINDOWS.put(root, state);
         }
-        if (requiresLegacyLandscapeInput(root) || !isNavigationBarVisible(findHandleInTree(root))) {
+        if (usesNativeLandscapeInput(root) || !isNavigationBarVisible(findHandleInTree(root))) {
             state.touchActive = false;
             state.downTime = -1;
         }
@@ -430,7 +430,7 @@ public final class GestureHooks {
                     GESTURE_TOUCH_WINDOWS.put(root, state);
                 }
                 try {
-                    if (requiresLegacyLandscapeInput(root) || !isNavigationBarVisible(findHandleInTree(root))) {
+                    if (usesNativeLandscapeInput(root) || !isNavigationBarVisible(findHandleInTree(root))) {
                         state.touchActive = false;
                         state.downTime = -1;
                     }
@@ -968,19 +968,24 @@ public final class GestureHooks {
 
     static boolean isGestureBlockActive(android.view.View view) {
         return readBool(KEY_GESTURE_TOUCH_THROUGH_ENABLED, false)
-                && !requiresLegacyLandscapeInput(view)
+                && !usesNativeLandscapeInput(view)
                 && isNavigationBarVisible(view)
                 && !isShadeExpanded(view) && !isImeVisible(view);
     }
 
-    static boolean requiresLegacyLandscapeInput(android.view.View view) {
-        // ColorOS 15's landscape swipe-up consumer requires the original navigation
-        // window admission/transfer path. The protected-window replay adapter only
-        // exists on newer SystemUI; do not claim this stream on the legacy phone.
-        return view != null && android.os.Build.VERSION.SDK_INT == 35
-                && !com.rikumi.colorosmod.TabletDevice.isTablet()
-                && view.getResources().getConfiguration().orientation
-                    == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+    static boolean usesNativeLandscapeInput(android.view.View view) {
+        return view != null && usesNativeLandscapeInput(view.getResources().getConfiguration().orientation);
+    }
+
+    static boolean usesNativeLandscapeInput(int orientation) {
+        // Leave the phone's landscape gesture stream with the native consumer.
+        int sdk = android.os.Build.VERSION.SDK_INT;
+        return (sdk == 35 || sdk >= 37) && !com.rikumi.colorosmod.TabletDevice.isTablet()
+                && orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+    }
+
+    private static boolean suspendMBackInLandscape(View handle) {
+        return android.os.Build.VERSION.SDK_INT >= 37 && usesNativeLandscapeInput(handle);
     }
 
     static boolean shouldBlockGestureReplay(View handle, MotionEvent event) {
@@ -1055,7 +1060,7 @@ public final class GestureHooks {
     static void handleMBackTouch(final android.view.View handle,
             android.view.MotionEvent event) {
         if (event == null) return;
-        if (!isNavigationBarVisible(handle)) {
+        if (suspendMBackInLandscape(handle) || !isNavigationBarVisible(handle)) {
             cancelHiddenMBack(handle, event.getDownTime());
             return;
         }
@@ -1150,7 +1155,7 @@ public final class GestureHooks {
 
     static boolean handleNativeMBackTouch(View handle, MotionEvent event) {
         if (event == null) return false;
-        if (!isNavigationBarVisible(handle)) {
+        if (suspendMBackInLandscape(handle) || !isNavigationBarVisible(handle)) {
             cancelHiddenMBack(handle, event.getDownTime());
             return false;
         }
@@ -1180,7 +1185,7 @@ public final class GestureHooks {
 
     static void routeMBackInput(View handle, MotionEvent event, boolean monitor) {
         long downTime = event.getDownTime();
-        if (!isNavigationBarVisible(handle)) {
+        if (suspendMBackInLandscape(handle) || !isNavigationBarVisible(handle)) {
             cancelHiddenMBack(handle, downTime);
             return;
         }
@@ -1221,7 +1226,7 @@ public final class GestureHooks {
 
     private static void fireMBackLongPress(MBackGesture gesture) {
         if (gesture == null || !gesture.down || gesture.cancelled || gesture.longPress) return;
-        if (!isNavigationBarVisible(gesture.handle)) {
+        if (suspendMBackInLandscape(gesture.handle) || !isNavigationBarVisible(gesture.handle)) {
             cancelHiddenMBack(gesture.handle, gesture.downTime);
             return;
         }

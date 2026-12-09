@@ -50,7 +50,8 @@ private fun openAboutLink(context: Context, url: String) {
 }
 
 @Composable
-internal fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit, showBack: Boolean = true) {
+internal fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit, showBack: Boolean = true,
+    onSettingsImported: () -> Unit = {}) {
     val context = LocalContext.current
     val list = rememberSettingsListScroll(rememberLazyListState())
     Scaffold(topBar = {
@@ -84,6 +85,8 @@ internal fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit, showBac
                     ArrowPreference(title = stringResource(R.string.about_open_source), onClick = onOpenLicenses)
                 }
             }
+            item { SettingsSmallTitle(stringResource(R.string.settings_backup)) }
+            item { SettingsCard { SettingsBackupRows(onSettingsImported) } }
             item { Box(Modifier.height(20.dp)) }
         }
     }

@@ -68,7 +68,9 @@
     <string name="ui_weight_800">"特粗（800）"</string>
     <string name="ui_weight_900">"黑体（900）"</string>
     <string name="ui_statusbar_lyric">"状态栏歌词"</string>
-    <string name="ui_statusbar_lyric_hint">"需播放器支持 MediaSession metadata.lyricInfo ColorOS 歌词能力，暂不支持魅族歌词能力"</string>
+    <string name="ui_statusbar_lyric_hint">"需播放器支持 ColorOS 锁屏歌词数据协议"</string>
+    <string name="ui_statusbar_lyric_title_as_lyric">"支持将歌曲标题变化视为歌词"</string>
+    <string name="ui_statusbar_lyric_title_as_lyric_hint">"曲目 ID 及其它字段相同时将标题变化视为歌词"</string>
     <string name="ui_statusbar_lyric_avoid">"避让第三方状态栏歌词"</string>
     <string name="ui_statusbar_lyric_avoid_hint">"开启后状态栏区域存在悬浮窗时隐藏时钟"</string>
     <string name="ui_fluid_cloud_percent">"流体云出现时不隐藏电量百分比"</string>
@@ -84,6 +86,7 @@
     <string name="ui_recents_hide_freeform">"多任务隐藏小窗应用"</string>
     <string name="ui_recents_hide_closed_freeform">关闭小窗时从多任务隐藏</string>
     <string name="ui_float_edge_hang">"悬浮小窗贴边挂机"</string>
+    <string name="ui_float_keep_games_open">禁止游戏时小窗自动贴边</string>
     <string name="ui_float_edge_mute">"小窗贴边挂机静音"</string>
     <string name="ui_float_visual">"小窗视觉"</string>
     <string name="ui_float_white_bar">"小窗贴边显示为白色竖条"</string>

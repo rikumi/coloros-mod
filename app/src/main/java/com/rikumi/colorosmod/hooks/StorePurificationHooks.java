@@ -28,6 +28,7 @@ public final class StorePurificationHooks {
     private static final String SOFTWARE_MODE = "colorosmod.store.emptySoftware";
     private static final String SOFTWARE = PAGE + "main.app.AppGroupFragment";
     private static boolean attempted;
+    private static final java.util.Set<Method> navigationMethods = new java.util.HashSet<>();
 
     private StorePurificationHooks() {}
     private static boolean enabled(String option) { return readBool("store_" + option, false); }
@@ -95,6 +96,16 @@ public final class StorePurificationHooks {
         hook(cl, PAGE + "struct.TabDataPresenter", "ރ", false, p -> {
             if (tabsFiltered()) p.setResult(filterTabs(p.getResult()));
         });
+        hook(cl, PAGE + "struct.TabDataPresenter", "ނ", false, p -> installNavigation(p.getResult()));
+        try {
+            XposedBridge.hookAllConstructors(Class.forName(PAGE + "struct.TabDataPresenter", false, cl),
+                    new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam p) {
+                            if (!p.hasThrowable()) try { installNavigation(call(p.thisObject, "ނ")); }
+                            catch (Throwable error) { log("Store navigation initialization: " + error); }
+                        }
+                    });
+        } catch (Throwable error) { log("Store navigation presenter unavailable: " + error); }
 
         // o9b is the actual tab navigation data manager. Filter every cache/network refresh here.
         hook(cl, "a.a.a.o9b", "m36690", true, p -> {
@@ -102,6 +113,17 @@ public final class StorePurificationHooks {
         }, "java.util.List");
         tagPresenter(cl, PAGE + "main.home.HomeChosenCardAdapterPresenter", "home");
         tagPresenter(cl, MARKET + "search.core.fragment.home.SearchHomeCardAdapterPresenter", "search");
+        try {
+            Class<?> results = Class.forName(MARKET + "search.core.fragment.result.child.SearchResultChildFragment", false, cl);
+            for (Method factory : results.getDeclaredMethods()) {
+                if (!factory.getReturnType().getName().equals("com.heytap.card.api.listener.CardApiRecycleViewAdapter")) continue;
+                XposedBridge.hookMethod(factory, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        if (!p.hasThrowable()) tag(p.getResult(), "search_result");
+                    }
+                });
+            }
+        } catch (Throwable error) { log("Store search-result adapter lookup: " + error); }
         hook(cl, PAGE + "base.CardFragment", "ຑ", false, p -> {
             String type = p.thisObject.getClass().getName();
             if (type.equals(PAGE + "main.home.HomeChildCardFragment")) {
@@ -115,18 +137,41 @@ public final class StorePurificationHooks {
         // These are concrete adapters; the API adapter's methods are abstract.
         for (String adapter : new String[]{"com.nearme.cards.adapter.RecyclerViewCardAdapter",
                 "com.heytap.card.api.listener.CardApiRecyclerViewAdapterProxy"}) {
+            hook(cl, adapter, "setPageEntity", true, p -> {
+                if (p.args[0] != null && "SEARCH_PAGE".equals(String.valueOf(call(p.args[0], "getExtPageType"))))
+                    tag(p.thisObject, "search_result");
+            }, "com.heytap.card.api.data.PageEntity");
+            hook(cl, adapter, "setExtPageType", true, p -> {
+                if ("SEARCH_PAGE".equals(String.valueOf(p.args[0]))) tag(p.thisObject, "search_result");
+            }, "com.heytap.card.api.constants.CardApiConstants$ExtPageType");
             for (String method : new String[]{"setDatas", "addDataAndNotifyChanged"}) {
                 hook(cl, adapter, method, true, p -> {
                     Object kind = XposedHelpers.getAdditionalInstanceField(p.thisObject, ADAPTER_KIND);
                     if ("home".equals(kind) && enabled("empty_home")) p.args[0] = new ArrayList<>();
                     else if ("search".equals(kind) && enabled("clean_search")) p.args[0] = historyOnly(list(p.args[0]));
+                    else if ("search_result".equals(kind) && enabled("clean_search") && p.args[0] instanceof List<?> cards)
+                        p.args[0] = StoreSearchResultFilter.filter(cards);
                 }, "java.util.List");
             }
         }
-        hook(cl, MARKET + "search.core.recommend.a", "getNextRecommendInfo", true,
-                p -> { if (enabled("clean_search")) p.setResult(null); }, "int");
-        hook(cl, MARKET + "search.core.recommend.a", "getRecommendWordSize", true,
-                p -> { if (enabled("clean_search")) p.setResult(0); });
+        for (String provider : new String[]{"search.core.recommend.a", "search.core.recommend.b"}) {
+            Class<?> type = XposedHelpers.findClassIfExists(MARKET + provider, cl);
+            if (type == null) continue;
+            for (Method method : type.getDeclaredMethods()) {
+                String name = method.getName();
+                if (Modifier.isAbstract(method.getModifiers())) continue;
+                if (!(name.equals("getNextRecommendInfo") || name.equals("getRecommendWordSize")
+                        || name.equals("findCurrentRecommendWord") || name.equals("isValidRecommendWord"))) continue;
+                XposedBridge.hookMethod(method, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam p) {
+                        if (!enabled("clean_search")) return;
+                        if (method.getReturnType() == int.class) p.setResult(0);
+                        else if (method.getReturnType() == boolean.class) p.setResult(false);
+                        else p.setResult(null);
+                    }
+                });
+            }
+        }
 
         // The final Mine render receives both online and cached results.
         hook(cl, MARKET + "mine.MineFragment", "ࢯ", true, p -> {
@@ -180,6 +225,24 @@ public final class StorePurificationHooks {
             }
         } catch (Throwable error) { log("Store recommendation response lookup: " + error); }
         return null;
+    }
+
+    private static synchronized void installNavigation(Object navigation) {
+        if (navigation == null) return;
+        // Resolve the real navigation implementation from the presenter. Its obfuscated
+        // class and method names change across store releases and cache/network paths.
+        for (Method method : navigation.getClass().getMethods()) {
+            if (method.getReturnType() != void.class || method.getParameterCount() != 1
+                    || method.getParameterTypes()[0] != List.class || !navigationMethods.add(method)) continue;
+            XposedBridge.hookMethod(method, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    if (!tabsFiltered() || !(p.args[0] instanceof List<?> tabs) || tabs.isEmpty()) return;
+                    if (!tabs.get(0).getClass().getName().equals("com.heytap.card.main.api.model.TabDto")) return;
+                    try { p.args[0] = visibleTabs(tabs); }
+                    catch (Throwable error) { log("Store navigation filter: " + error); }
+                }
+            });
+        }
     }
 
     private static void installStyles(ClassLoader cl) {
@@ -287,7 +350,10 @@ public final class StorePurificationHooks {
         final int mask;
         final List<?> source;
         final Object copy;
-        TabSnapshot(int mask, List<?> source, Object copy) { this.mask = mask; this.source = source; this.copy = copy; }
+        final int selected;
+        TabSnapshot(int mask, List<?> source, Object copy, int selected) {
+            this.mask = mask; this.source = new ArrayList<>(source); this.copy = copy; this.selected = selected;
+        }
     }
 
     private static List<?> visibleTabs(List<?> tabs) throws Throwable {
@@ -322,16 +388,17 @@ public final class StorePurificationHooks {
         int mask = (enabled("hide_featured") ? 1 : 0) | (enabled("hide_games") ? 2 : 0)
                 | (enabled("hide_rank") ? 4 : 0) | (enabled("empty_software") ? 8 : 0);
         Object state = XposedHelpers.getAdditionalInstanceField(original, VISIBLE_TABS);
+        int selected = (Integer) call(original, "getDefaultSelected");
         // Fragment, navigation and pager must share one visible structure for deep-link selection.
-        if (state instanceof TabSnapshot saved && saved.mask == mask && saved.source == tabs) return saved.copy;
+        if (state instanceof TabSnapshot saved && saved.mask == mask && saved.source.equals(tabs)
+                && saved.selected == selected) return saved.copy;
         List<?> kept = visibleTabs(tabs);
         if (kept == tabs) return original;
-        int selected = (Integer) call(original, "getDefaultSelected");
         Object selectedTab = selected >= 0 && selected < tabs.size() ? tabs.get(selected) : null;
         Object copy = copyDto(original);
         call(copy, "setTabDtoList", kept);
         call(copy, "setDefaultSelected", Math.max(0, kept.indexOf(selectedTab)));
-        XposedHelpers.setAdditionalInstanceField(original, VISIBLE_TABS, new TabSnapshot(mask, tabs, copy));
+        XposedHelpers.setAdditionalInstanceField(original, VISIBLE_TABS, new TabSnapshot(mask, tabs, copy, selected));
         return copy;
     }
 

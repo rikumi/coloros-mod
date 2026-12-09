@@ -1,6 +1,7 @@
 package com.rikumi.colorosmod.hooks;
 
-import static com.rikumi.colorosmod.XposedInit.*;
+import static com.rikumi.colorosmod.XposedInit.log;
+
 import android.view.View;
 import com.rikumi.colorosmod.xposed.XC_LoadPackage;
 import com.rikumi.colorosmod.xposed.XC_MethodHook;
@@ -18,7 +19,6 @@ final class NotificationGroupPaddingHooks {
             XC_MethodHook height = new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     if (p.method.getName().equals("getIntrinsicHeight")
-                            && readIntCached(KEY_NOTIFICATION_LAYOUT_STYLE, NOTIFICATION_LAYOUT_STYLE_DEFAULT) != 1
                             && !XposedHelpers.getBooleanField(p.thisObject, "mChildrenExpanded")) {
                         Object row = XposedHelpers.callMethod(p.thisObject, "getContainingNotification");
                         if (row != null && Boolean.TRUE.equals(XposedHelpers.callMethod(
@@ -32,19 +32,6 @@ final class NotificationGroupPaddingHooks {
                 XposedHelpers.findAndHookMethod(container, name, height);
 
             XposedHelpers.findAndHookMethod(container, "getMinHeight", int.class, int.class, boolean.class, height);
-            XposedHelpers.findAndHookMethod(container, "onLayout", boolean.class,
-                    int.class, int.class, int.class, int.class, new XC_MethodHook() {
-                        @Override protected void afterHookedMethod(MethodHookParam p) {
-                            if (readIntCached(KEY_NOTIFICATION_LAYOUT_STYLE, NOTIFICATION_LAYOUT_STYLE_DEFAULT) != 1
-                                    || Boolean.TRUE.equals(XposedHelpers.callMethod(p.thisObject, "showingAsLowPriority"))) return;
-                            Object object = XposedHelpers.getObjectField(p.thisObject, "mGroupHeader");
-                            if (object instanceof View header) {
-
-                                int top = inset(p.thisObject);
-                                header.offsetTopAndBottom(top - header.getTop());
-                            }
-                        }
-                    });
             XposedHelpers.findAndHookMethod(container, "onMeasure", int.class, int.class, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     int extra = addedHeight(p.thisObject);
@@ -62,11 +49,8 @@ final class NotificationGroupPaddingHooks {
                     "updateChildrenStates", new XC_MethodHook() {
                         @Override protected void afterHookedMethod(MethodHookParam p) {
                             if (!XposedHelpers.getBooleanField(p.thisObject, "mIsSummaryWithChildren")) return;
-                            // The legacy continuous layout inserts the body inset itself.
-                            if (readIntCached(KEY_NOTIFICATION_LAYOUT_STYLE, NOTIFICATION_LAYOUT_STYLE_DEFAULT) == 1) return;
                             Object group = XposedHelpers.getObjectField(p.thisObject, "mChildrenContainer");
-                            int padding = inset(group) + RelaxedGroupHeaderHooks.extraHeight(group)
-                                    + RelaxedGroupHeaderHooks.fixedTopInset(group);
+                            int padding = inset(group);
                             if (padding == 0) return;
                             java.util.List<?> children = (java.util.List<?>) XposedHelpers.callMethod(group, "getAttachedChildren");
                             for (Object child : children) offset(XposedHelpers.callMethod(child, "getViewState"), padding);
@@ -78,8 +62,7 @@ final class NotificationGroupPaddingHooks {
     }
 
     private static int addedHeight(Object group) {
-        return 2 * inset(group) + RelaxedGroupHeaderHooks.extraHeight(group)
-                + RelaxedGroupHeaderHooks.fixedExtraHeight(group);
+        return 2 * inset(group);
     }
 
     private static void offset(Object state, int inset) {

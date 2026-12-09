@@ -15,8 +15,8 @@ public final class WeatherHooks {
     static final String BASE = "com.oplus.weather.";
     private WeatherHooks() {}
 
-    static boolean enabled(String key) { return readBool("weather_" + key, false); }
-    static boolean usingOverseasApi() { return readInt("weather_api_region", 0) == 2; }
+    static boolean enabled(String key) { return readBoolCached("weather_" + key, false); }
+    static boolean usingOverseasApi() { return readIntCached("weather_api_region", 0) == 2; }
 
     interface Callback { void run(XC_MethodHook.MethodHookParam param) throws Throwable; }
 
@@ -78,11 +78,7 @@ public final class WeatherHooks {
             }
             if (filtered.size() != original.size()) p.setResult(filtered);
         });
-        // R controller still ships with its shaders/assets and native lifecycle in domestic 16.
-        if (XposedHelpers.findClassIfExists(BASE + "main.skin.DefaultWeatherEffectControllerR", cl) != null) {
-            hook(cl, "utils.AppFeatureUtils", "isUseWeatherAnimOld", true,
-                    p -> { if (enabled("legacy_background")) p.setResult(true); });
-        }
+        hookLegacyBackground(cl);
         hook(cl, "main.skin.ThemeUtil", "isShowThemeIcon", false,
                 p -> { if (enabled("hide_theme")) p.setResult(false); });
         hook(cl, "main.view.itemview.TodayWeatherItem", "getVoiceVisible", false,
@@ -105,11 +101,52 @@ public final class WeatherHooks {
         });
         hookApi(cl);
         hookMeteorologyBackground(cl);
-        WeatherForecastHooks.install(cl);
         WeatherLegacyButtonsHooks.install(cl);
     }
 
     public static void cleanupForHotReload() { WeatherLegacyButtonsHooks.cleanupForHotReload(); }
+
+    private static void hookLegacyBackground(ClassLoader cl) {
+        if (XposedHelpers.findClassIfExists(BASE + "main.skin.DefaultWeatherEffectControllerR", cl) == null) return;
+        hook(cl, "utils.AppFeatureUtils", "isUseWeatherAnimOld", true, p -> {
+            // This decision selects a controller once. Load the initial setting
+            // instead of permanently choosing the new renderer from an empty cache.
+            if (readBool("weather_legacy_background", false)) p.setResult(true);
+        });
+        Class<?> proxy = XposedHelpers.findClassIfExists(BASE + "main.skin.ProxyWeatherEffectController", cl);
+        if (proxy != null) {
+            // Hooking constructors also deoptimizes the native selection callsite,
+            // which may have inlined the tiny cached feature getter on Weather 17.
+            XposedBridge.hookAllConstructors(proxy, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    readBool("weather_legacy_background", false);
+                }
+            });
+        }
+        String[][] callers = {
+            {"bindingAdapter.ViewAdapter", "getCardBgColor"},
+            {"main.base.BaseWeatherMainActivity", "onDestroy"},
+            {"main.skin.AdditionWeatherInfoImpl", "isUseOldAnim_delegate$lambda$2"},
+            {"main.utils.DynamicCardColorAdapter", "isUseOldAnim_delegate$lambda$0"},
+            {"main.utils.Period", "useNightMode"},
+            {"widget.CardBackgroundDrawable", "changeTo", "changeToDefault"},
+            {"main.glow.GlowUtils", "getGlowBackgroundPeriod"},
+            {"main.home.quality.feel.HomeBottomButtonMaterialStyleHelper", "updateBottomBarWeatherBackground"},
+            {"main.home.quality.feel.HomeButtonDefaultStyleApplier", "applySolidGlassBackground"},
+            {"main.utils.BottomBarWeatherBackgroundColors", "applyBottomBarThemeAlpha", "resolveBottomBarColor"},
+            {"main.utils.OldAnimBottomBarTheme", "shouldApplyOldAnimBottomTheme"},
+            {"main.view.WeatherPreviewUiHelper", "updateBottomBarWeatherBackground"}
+        };
+        for (String[] caller : callers) {
+            Class<?> type = XposedHelpers.findClassIfExists(BASE + caller[0], cl);
+            if (type == null) continue;
+            for (Method method : type.getDeclaredMethods()) {
+                for (int i = 1; i < caller.length; i++) {
+                    if (method.getName().equals(caller[i])) { XposedBridge.deoptimize(method); break; }
+                }
+            }
+        }
+    }
 
     private static final String NAV_PADDING_STATE = "colorosmod.weather.navigationPadding";
 
@@ -143,7 +180,7 @@ public final class WeatherHooks {
         };
         for (String[] endpoint : endpoints) {
             hook(cl, "service.network.host.Host", endpoint[0], true, p -> {
-                int region = readInt("weather_api_region", 0);
+                int region = readIntCached("weather_api_region", 0);
                 if (region != 1 && region != 2) return;
                 String encoded = endpoint[region];
                 p.setResult(encoded.isEmpty() ? "" : XposedHelpers.callStaticMethod(
