@@ -56,7 +56,8 @@ internal object ManagerLauncher {
         }
         val message = when (result) {
             Result.REQUESTED -> R.string.ui_manager_request_sent
-            Result.NO_ENTRY -> R.string.ui_manager_no_entry
+            Result.NO_ENTRY -> if (kind == Kind.XPOSED) R.string.ui_xposed_manager_no_entry
+                else R.string.ui_manager_no_entry
             Result.ROOT_DENIED -> R.string.ui_root_denied
             Result.FAILED -> if (framework == null) R.string.ui_manager_launch_failed
                 else R.string.ui_manager_bridge_failed
