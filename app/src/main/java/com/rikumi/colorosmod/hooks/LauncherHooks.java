@@ -64,6 +64,7 @@ public final class LauncherHooks {
         LauncherWidgetContourHooks.onSettingsSnapshotPublished(settings);
         FolderGridHooks.onSettingsSnapshotPublished(settings);
         LauncherPopupBrightnessHooks.refresh();
+        LauncherPopupCornerHooks.onSettingsSnapshotPublished(settings);
         LauncherStartupRefresh.onSettingsSnapshotPublished();
         DrawerInstallTimeHooks.onSettingsSnapshotPublished(settings);
         refreshPowerSaveTaskLocks(settingValue(settings, KEY_POWER_SAVE_KEEP_LOCKED_TASKS_ENABLED) == 1);
@@ -309,7 +310,8 @@ public final class LauncherHooks {
                         new XC_MethodHook() {
                             @Override
                             protected void afterHookedMethod(MethodHookParam param) {
-                                if (!readBool(KEY_SHRINK_POPUP_MENU, false)) {
+                                if (!readBool(KEY_SHRINK_POPUP_MENU, false)
+                                        && !LauncherPopupCornerHooks.enabled()) {
                                     return;
                                 }
                                 try {
@@ -326,7 +328,13 @@ public final class LauncherHooks {
                                     android.view.View wrapper = (android.view.View) parent;
                                     postOneShotTrackedCallback(wrapper,
                                             "colorosmod_popup_submenu_callback",
-                                            () -> scalePopupSubMenu(wrapper, content));
+                                            () -> {
+                                                if (readBool(KEY_SHRINK_POPUP_MENU, false)) {
+                                                    scalePopupSubMenu(wrapper, content);
+                                                }
+                                                LauncherPopupCornerHooks.applyToSubMenu(
+                                                        wrapper, content);
+                                            });
                                 } catch (Throwable t) {
                                     log("scale popup submenu failed: " + t);
                                 }
@@ -751,6 +759,7 @@ public final class LauncherHooks {
         FolderGridHooks.cleanup();
         FolderGridCenteringHooks.cleanup();
         LauncherPopupBrightnessHooks.cleanup();
+        LauncherPopupCornerHooks.cleanup();
         LauncherIdleRefresh.cleanup();
         LauncherIconClarityHooks.cleanup();
         LauncherIconPackFallbackHooks.cleanup();
@@ -1000,6 +1009,9 @@ public final class LauncherHooks {
 
         // Feature 12 — 缩小长按菜单: 在 launcher 进程内拦截 Resources.getDimension*, 对菜单 dimen 缩放。
         hookPopupMenuDimens(lpparam);
+
+        try { LauncherPopupCornerHooks.hook(lpparam); }
+        catch (Throwable error) { log("launcher popup corner radius hooks unavailable: " + error); }
 
         hookPopupBgBlur(lpparam);
 

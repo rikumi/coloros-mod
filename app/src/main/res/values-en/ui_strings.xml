@@ -13,6 +13,7 @@
     <string name="ui_long_press_menu">"Long-press menu"</string>
     <string name="ui_disable_secondary_menu">"Disable HS long-press submenus"</string>
     <string name="ui_shrink_popup">"Shrink long-press menu"</string>
+    <string name="ui_launcher_popup_corner_radius">"Long-press menu corner radius"</string>
     <string name="ui_popup_blur">"Dynamic long-press background blur"</string>
     <string name="ui_popup_brightness">"Long-press background brightness"</string>
     <string name="ui_folders">"Folders"</string>

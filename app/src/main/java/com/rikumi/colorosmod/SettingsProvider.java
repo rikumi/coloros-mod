@@ -38,12 +38,28 @@ public class SettingsProvider extends ContentProvider {
         if (ctx == null) return null;
         Context de = ctx.createDeviceProtectedStorageContext();
         SharedPreferences preferences = (de != null ? de : ctx).getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        migrateAppDensityPrefs(ctx, preferences);
         migrateNotificationIconPrefs(ctx, preferences);
         migrateKeyguardClockSpacing(ctx, preferences);
         migrateLauncherIconFontSize(ctx, preferences);
         migrateLauncherFolderCornerRadius(ctx, preferences);
         HiddenLauncherApps.migrate(ctx, preferences);
         return preferences;
+    }
+
+    public static void migrateAppDensityPrefs(Context context, SharedPreferences preferences) {
+        synchronized (preferences) {
+            String key = "system_apps_follow_system_dpi";
+            if (preferences.contains(key)) return;
+            if (!preferences.contains("store_follow_system_dpi")
+                    && !preferences.contains("health_follow_system_dpi")) return;
+            boolean enabled = preferences.getBoolean("store_follow_system_dpi", false)
+                    || preferences.getBoolean("health_follow_system_dpi", false);
+            if (preferences.edit().putBoolean(key, enabled)
+                    .remove("store_follow_system_dpi").remove("health_follow_system_dpi").commit()) {
+                notifySettingsChanged(context);
+            }
+        }
     }
 
     // Split the former shared icon behavior once, preserving an explicit panel choice.

@@ -295,6 +295,12 @@ private val DESKTOP: List<SettingsItem> = listOf(
     SwitchItem("launcher_icon_edit_enabled", R.string.ui_launcher_icon_edit),
     SwitchItem("disable_launcher_secondary_menu_enabled", R.string.ui_disable_secondary_menu),
     SwitchItem("shrink_popup_menu", R.string.ui_shrink_popup, sliderKey = "popup_scale_percent", sliderMax = 20, sliderDefault = 10, sliderUnit = "%"),
+    SwitchItem(XposedInit.KEY_LAUNCHER_POPUP_CORNER_ENABLED, R.string.ui_launcher_popup_corner_radius,
+        sliderKey = XposedInit.KEY_LAUNCHER_POPUP_CORNER_RADIUS_DP,
+        sliderMin = XposedInit.LAUNCHER_POPUP_CORNER_RADIUS_DP_MIN,
+        sliderMax = XposedInit.LAUNCHER_POPUP_CORNER_RADIUS_DP_MAX,
+        sliderDefault = XposedInit.LAUNCHER_POPUP_CORNER_RADIUS_DP_DEFAULT,
+        sliderUnit = "dp"),
     SwitchItem("popup_dynamic_blur_enabled", R.string.ui_popup_blur),
     SwitchItem("desktop_popup_bg_brightness_enabled", R.string.ui_popup_brightness, sliderKey = "desktop_popup_bg_brightness", sliderMax = 10, sliderDefault = 0, sliderUnit = ""),
     GroupTitleItem(R.string.ui_folders),
@@ -481,6 +487,7 @@ private val LOCKSCREEN: List<SettingsItem> = listOf(
 
 private val PURIFICATION: List<SettingsItem> = listOf(
     GroupTitleItem(R.string.ui_system_settings_group),
+    SwitchItem("system_apps_follow_system_dpi", R.string.fix_system_app_dpi),
     SelectItem("about_device_card_style", R.string.ui_about_device_card,
         listOf(R.string.ui_about_card_default, R.string.ui_about_card_coloros17, R.string.ui_about_card_coloros161, R.string.ui_about_card_coloros16, R.string.ui_about_card_coloros15,
             R.string.ui_about_card_oxygenos, R.string.ui_about_card_oxygenos15, R.string.ui_about_card_realme16, R.string.ui_about_card_realme15, R.string.ui_about_card_mod),
@@ -632,6 +639,8 @@ private val SettingsItem.availableOnDevice: Boolean
     get() = when (settingKey) {
         // LauncherIconPackFallbackHooks 仅接管 ColorOS 15 的图标合成实现。
         "launcher_icon_pack_fallback_enabled" -> Build.VERSION.SDK_INT == 35
+        // ColorOS 17 的新版长按菜单改用 PopupMenuPresenter，不再读取旧的圆角参数。
+        XposedInit.KEY_LAUNCHER_POPUP_CORNER_ENABLED -> Build.VERSION.SDK_INT < 37
         XposedInit.KEY_STACKED_SIGNAL_WIFI_RIGHT,
         "qs_bg_brightness_enabled", "qs_bg_opacity_enabled",
         PlayStoreUpdatePolicy.KEY,
@@ -1633,6 +1642,7 @@ internal fun Context.settingsPrefs(): SharedPreferences {
     if (de.all.isEmpty() && migrateLegacyPrefs(this, de)) {
         SettingsProvider.notifySettingsChanged(this)
     }
+    SettingsProvider.migrateAppDensityPrefs(this, de)
     SettingsProvider.migrateNotificationIconPrefs(this, de)
     SettingsProvider.migrateKeyguardClockSpacing(this, de)
     SettingsProvider.migrateLauncherIconFontSize(this, de)

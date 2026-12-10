@@ -13,6 +13,7 @@
     <string name="ui_long_press_menu">"長按選單"</string>
     <string name="ui_disable_secondary_menu">"停用桌面長按二級選單"</string>
     <string name="ui_shrink_popup">"縮小圖示長按選單"</string>
+    <string name="ui_launcher_popup_corner_radius">"長按選單圓角大小"</string>
     <string name="ui_popup_blur">"長按選單背景動態模糊"</string>
     <string name="ui_popup_brightness">"自訂長按選單背景亮度"</string>
     <string name="ui_folders">"資料夾"</string>

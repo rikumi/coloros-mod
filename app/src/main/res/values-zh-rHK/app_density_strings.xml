@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="fix_system_app_dpi">修復系統應用程式自訂 DPI</string>
+</resources>

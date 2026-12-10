@@ -111,6 +111,15 @@ public class XposedInit extends XposedModule {
     public static final String KEY_SHRINK_POPUP_MENU = "shrink_popup_menu";
 
     public static final int POPUP_SHRINK_PERCENT_DEFAULT = 10;
+
+    // 长按菜单圆角大小: ColorOS 17 的新版菜单不使用该参数。
+    public static final String KEY_LAUNCHER_POPUP_CORNER_ENABLED =
+            "launcher_popup_corner_radius_enabled";
+    public static final String KEY_LAUNCHER_POPUP_CORNER_RADIUS_DP =
+            "launcher_popup_corner_radius_dp";
+    public static final int LAUNCHER_POPUP_CORNER_RADIUS_DP_MIN = 8;
+    public static final int LAUNCHER_POPUP_CORNER_RADIUS_DP_MAX = 24;
+    public static final int LAUNCHER_POPUP_CORNER_RADIUS_DP_DEFAULT = 12;
     // Feature 9 — 桌面双指张开(pinch-out)手势打开隐藏应用文件夹 (com.android.launcher)
     public static final String KEY_PINCH_OUT_OPEN_HIDE_APPS_ENABLED = "pinch_out_open_hide_apps_enabled";
 
@@ -1238,6 +1247,9 @@ public class XposedInit extends XposedModule {
                 || "com.coloros.weather2".equals(packageName)
                 || "net.oneplus.weather".equals(packageName)
                 || "com.heytap.market".equals(packageName)
+                || "com.heytap.health".equals(packageName)
+                || "com.finshell.wallet".equals(packageName)
+                || "com.coloros.gallery3d".equals(packageName)
                 || "com.android.packageinstaller".equals(packageName)
                 || "com.android.providers.media.module".equals(packageName)
                 || "com.oplus.athena".equals(packageName);
@@ -1273,9 +1285,17 @@ public class XposedInit extends XposedModule {
             SystemUiHooks.hookSystemUi(lpparam);
         } else if ("com.coloros.weather2".equals(lpparam.packageName)
                 || "net.oneplus.weather".equals(lpparam.packageName)) {
+            com.rikumi.colorosmod.hooks.AppDensityHooks.hookWeather(lpparam.classLoader);
             WeatherHooks.hookWeather(lpparam);
         } else if ("com.heytap.market".equals(lpparam.packageName)) {
+            com.rikumi.colorosmod.hooks.AppDensityHooks.hookStore(lpparam.classLoader);
             StorePurificationHooks.hookStore(lpparam);
+        } else if ("com.heytap.health".equals(lpparam.packageName)) {
+            com.rikumi.colorosmod.hooks.AppDensityHooks.hookHealth(lpparam.classLoader);
+        } else if ("com.finshell.wallet".equals(lpparam.packageName)) {
+            com.rikumi.colorosmod.hooks.AppDensityHooks.hookWallet(lpparam.classLoader);
+        } else if ("com.coloros.gallery3d".equals(lpparam.packageName)) {
+            com.rikumi.colorosmod.hooks.AppDensityHooks.hookGallery(lpparam.classLoader);
         } else if ("com.android.packageinstaller".equals(lpparam.packageName)) {
             com.rikumi.colorosmod.hooks.InstallerHooks.hook(lpparam);
         } else if ("com.oplus.pscanvas".equals(lpparam.packageName)) {
@@ -1353,6 +1373,15 @@ public class XposedInit extends XposedModule {
     }
 
     // 跨进程读取开关, 走 Binder(ContentProvider) 通道, 不受 SELinux 对 app_data_file 的限制。
+    // Some apps override density inside Application.attachBaseContext, before currentApplication exists.
+    public static boolean readBool(String key, boolean def, android.content.Context context) {
+        if (context != null) {
+            Object value = queryProviderSync(context, key);
+            if (value instanceof Number) return ((Number) value).intValue() == 1;
+        }
+        return readBool(key, def);
+    }
+
     public static boolean readBool(String key, boolean def) {
         Object v = settingsValue(key);
         if (v instanceof Number) return ((Number) v).intValue() == 1;
@@ -1432,6 +1461,30 @@ public class XposedInit extends XposedModule {
         }
 
         return cached != null ? cached[1] : null;
+    }
+
+    private static Object queryProviderSync(android.content.Context context, String key) {
+        String cacheKey = "context-provider:" + key;
+        Object[] cached = sCache.get(cacheKey);
+        long now = System.currentTimeMillis();
+        if (cached != null && now - (Long) cached[0] < 500) return cached[1];
+        try {
+            Uri uri = Uri.parse("content://" + SETTINGS_AUTHORITY + "/" + key);
+            Cursor cursor = context.getContentResolver().query(uri, null, null, null, null);
+            if (cursor != null) {
+                try {
+                    if (cursor.moveToFirst() && cursor.getColumnCount() > 0) {
+                        int value = cursor.getInt(0);
+                        sCache.put(cacheKey, new Object[]{now, value});
+                        return value;
+                    }
+                } finally {
+                    cursor.close();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     public static float readDensity() {
