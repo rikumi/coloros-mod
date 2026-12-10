@@ -49,6 +49,7 @@ import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam;
 public class XposedInit extends XposedModule {
 
     private static volatile String sProcessName = "";
+    public static String currentProcessName() { return sProcessName; }
     private static volatile boolean sIsSystemServer = false;
     private static volatile boolean sSystemServerHooked = false;
     private static volatile boolean sAppProcessHooked = false;
@@ -1183,6 +1184,12 @@ public class XposedInit extends XposedModule {
     public void onPackageLoaded(@NonNull PackageLoadedParam param) {
 
         String packageName = param.getPackageName();
+        if ("com.finshell.wallet".equals(packageName)
+                || "com.coloros.gallery3d".equals(packageName)) {
+            hookAppDensityEarly(param.getDefaultClassLoader(), packageName);
+            // Keep package processing active; onPackageReady supplies the app class loader
+            // and installs the remaining package hooks after Application creation.
+        }
         if (!"com.android.launcher".equals(packageName)) return;
         synchronized (XposedInit.class) {
             if (sAppProcessHooked) return;
@@ -1195,6 +1202,18 @@ public class XposedInit extends XposedModule {
         lpparam.appInfo = param.getApplicationInfo();
         lpparam.isFirstApplication = param.isFirstPackage();
         handleLoadPackage(lpparam);
+    }
+
+    private static void hookAppDensityEarly(ClassLoader loader, String packageName) {
+        if (loader == null) return;
+        try {
+            if ("com.finshell.wallet".equals(packageName))
+                com.rikumi.colorosmod.hooks.AppDensityHooks.hookWallet(loader);
+            else if ("com.coloros.gallery3d".equals(packageName))
+                com.rikumi.colorosmod.hooks.AppDensityHooks.hookGallery(loader);
+        } catch (Throwable error) {
+            log("Early app density hook failed for " + packageName + ": " + error);
+        }
     }
 
     @Override
@@ -1246,6 +1265,8 @@ public class XposedInit extends XposedModule {
                 || "com.oplus.wallpapers".equals(packageName)
                 || "com.coloros.weather2".equals(packageName)
                 || "net.oneplus.weather".equals(packageName)
+                || "com.coloros.weather".equals(packageName)
+                || "com.oppo.weather".equals(packageName)
                 || "com.heytap.market".equals(packageName)
                 || "com.heytap.health".equals(packageName)
                 || "com.finshell.wallet".equals(packageName)
@@ -1284,7 +1305,9 @@ public class XposedInit extends XposedModule {
         } else if ("com.android.systemui".equals(lpparam.packageName)) {
             SystemUiHooks.hookSystemUi(lpparam);
         } else if ("com.coloros.weather2".equals(lpparam.packageName)
-                || "net.oneplus.weather".equals(lpparam.packageName)) {
+                || "net.oneplus.weather".equals(lpparam.packageName)
+                || "com.coloros.weather".equals(lpparam.packageName)
+                || "com.oppo.weather".equals(lpparam.packageName)) {
             com.rikumi.colorosmod.hooks.AppDensityHooks.hookWeather(lpparam.classLoader);
             WeatherHooks.hookWeather(lpparam);
         } else if ("com.heytap.market".equals(lpparam.packageName)) {
@@ -1376,8 +1399,13 @@ public class XposedInit extends XposedModule {
     // Some apps override density inside Application.attachBaseContext, before currentApplication exists.
     public static boolean readBool(String key, boolean def, android.content.Context context) {
         if (context != null) {
-            Object value = queryProviderSync(context, key);
-            if (value instanceof Number) return ((Number) value).intValue() == 1;
+            if (sAppContext == null) {
+                android.content.Context app = context.getApplicationContext();
+                sAppContext = app != null ? app : context;
+            }
+            if (sWorkerThread == null || !sWorkerThread.isAlive()) startSettingsLoader();
+            else if (!sSettingsLoaded) requestRefresh();
+            return readBoolCached(key, def);
         }
         return readBool(key, def);
     }
@@ -1461,30 +1489,6 @@ public class XposedInit extends XposedModule {
         }
 
         return cached != null ? cached[1] : null;
-    }
-
-    private static Object queryProviderSync(android.content.Context context, String key) {
-        String cacheKey = "context-provider:" + key;
-        Object[] cached = sCache.get(cacheKey);
-        long now = System.currentTimeMillis();
-        if (cached != null && now - (Long) cached[0] < 500) return cached[1];
-        try {
-            Uri uri = Uri.parse("content://" + SETTINGS_AUTHORITY + "/" + key);
-            Cursor cursor = context.getContentResolver().query(uri, null, null, null, null);
-            if (cursor != null) {
-                try {
-                    if (cursor.moveToFirst() && cursor.getColumnCount() > 0) {
-                        int value = cursor.getInt(0);
-                        sCache.put(cacheKey, new Object[]{now, value});
-                        return value;
-                    }
-                } finally {
-                    cursor.close();
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
     }
 
     public static float readDensity() {

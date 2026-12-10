@@ -19,6 +19,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,8 +30,10 @@ import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.LaunchedEffect
@@ -46,11 +49,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.suqi8.coui.kmp.basic.SmallTitleDefaults
 import androidx.core.view.WindowCompat
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.IconButton
@@ -1090,6 +1096,8 @@ private fun CategoryScreen(
 ) {
     val listState = rememberLazyListState()
     val listScroll = rememberSettingsListScroll(listState)
+    val scope = rememberCoroutineScope()
+    var restoringFonts by remember(category.id) { mutableStateOf(false) }
     val isPad = LocalConfiguration.current.smallestScreenWidthDp >= 600
     // 按 GroupTitleItem 切分: 每段一张卡片, 段与段之间自然留出 group 间距。
     val groups = remember(category, version, overrideValue, isPad) {
@@ -1143,10 +1151,56 @@ private fun CategoryScreen(
                     )
                 }
             }
-            // 该分类专属说明: 作为设置项 group 的 header 显示(仅配置了 hint 的分类)。
+            // 该分类专属说明: 字体分类将恢复操作与提示并排放置。
             val hint = category.hint
             if (hint != null) {
-                item { SettingsSmallTitle(text = ctx.getString(hint)) }
+                item {
+                    if (category.id == "system_fonts") {
+                        androidx.compose.foundation.layout.Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        ) {
+                            SettingsSmallTitle(
+                                text = ctx.getString(hint),
+                                modifier = Modifier.weight(1f),
+                            )
+                            androidx.compose.foundation.text.BasicText(
+                                text = ctx.getString(R.string.ui_font_restore_default),
+                                style = COUITheme.textStyles.subtitle.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = COUITheme.colorScheme.primary,
+                                ),
+                                modifier = Modifier.clickable(enabled = !restoringFonts) {
+                                    restoringFonts = true
+                                    scope.launch {
+                                        try {
+                                            SystemFontStore.enqueue {
+                                                SystemFontStore.restoreDefaults(ctx.applicationContext, MainActivity.xposedServices.toList())
+                                            }.await()
+                                            onItemChanged()
+                                        } catch (error: Exception) {
+                                            if (error is kotlinx.coroutines.CancellationException) throw error
+                                            AppLog.log("restore default fonts failed: $error")
+                                            Toast.makeText(ctx, R.string.ui_font_mount_failed, Toast.LENGTH_LONG).show()
+                                        } finally {
+                                            restoringFonts = false
+                                        }
+                                    }
+                                }.padding(start = 12.dp).then(
+                                    Modifier.padding(
+                                        PaddingValues(
+                                            start = 0.dp,
+                                            top = SmallTitleDefaults.InsideMargin.calculateTopPadding(),
+                                            end = SmallTitleDefaults.InsideMargin.calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
+                                            bottom = SmallTitleDefaults.InsideMargin.calculateBottomPadding(),
+                                        ),
+                                    ),
+                                ),
+                            )
+                        }
+                    } else SettingsSmallTitle(text = ctx.getString(hint))
+                }
             }
             groups.forEach { group ->
                 // 分组小标题: GroupTitleItem 的 title 资源 ID 非 0时在卡片上方显示。

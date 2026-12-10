@@ -76,12 +76,15 @@ internal object SystemFontStore {
         }
         changes.execute {
             try {
-                changeFailure?.let { throw IllegalStateException("Previous font change failed", it) }
-                SystemFontMounts.awaitPending(app)
+                val failure = changeFailure
+                if (failure != null) {
+                    FontFailureLog.record("continuing Zygote restart without pending font change", failure)
+                } else {
+                    SystemFontMounts.awaitPending(app)
+                }
                 preparedRevision = revision
             } catch (error: Throwable) {
-                onFailure(error)
-                return@execute
+                FontFailureLog.record("font mount failed before Zygote restart", error)
             }
             action()
         }
@@ -97,6 +100,7 @@ internal object SystemFontStore {
         SystemFontHooks.EMOJI -> SystemFontHooks.CUSTOM_EMOJI
         else -> 4
     }
+    fun sourcePathKey(key: String) = "${key}_source_path"
     private fun directory(context: Context) = File(context.createDeviceProtectedStorageContext().filesDir, "system_fonts")
         .also { check(it.isDirectory || it.mkdirs()) }
     private fun cache(context: Context, key: String) = File(directory(context), "$key.font")
@@ -124,6 +128,7 @@ internal object SystemFontStore {
             }
             val file = if (key == SystemFontHooks.EMOJI && choice > 0 && choice != customIndex(key)) EmojiFontStore.obtain(context, choice) else cache(context, key)
             if (file.isFile) editor.putString(key + "_file", publish(service, key, file))
+            else editor.remove(key + "_file")
             editor.putInt(key, choice)
         }
         editor.putBoolean(SystemFontHooks.DISABLE_REPLACEMENT, local.getBoolean(SystemFontHooks.DISABLE_REPLACEMENT, false))
@@ -131,6 +136,18 @@ internal object SystemFontStore {
         editor.putString("native_manifest", manifest)
         check(editor.commit()) { "Cannot save font settings" }
         SystemFontMounts.schedule(context, service, manifest)
+    }
+
+    @Synchronized
+    fun restoreDefaults(context: Context, services: List<XposedService>) {
+        val prefs = context.settingsPrefs()
+        val editor = prefs.edit()
+        for (key in slots) {
+            editor.putInt(key, defaultLocalChoice(key)).remove(sourcePathKey(key))
+        }
+        check(editor.commit()) { "Cannot restore default fonts" }
+        for (service in services) sync(context, service)
+        if (services.isNotEmpty()) SystemFontMounts.awaitPending(context)
     }
 
     @Synchronized
@@ -249,6 +266,10 @@ internal object SystemFontStore {
                 "Cannot save font settings"
             }
             committed = true
+            check(context.settingsPrefs().edit()
+                .putInt(key, customIndex(key))
+                .putString(sourcePathKey(key), uri.toString())
+                .commit()) { "Cannot save font source path" }
             setInt(context, key, customIndex(key))
             SystemFontMounts.schedule(context, service, manifest)
             if (oldFile != null && oldFile != name) runCatching { service.deleteRemoteFile(oldFile) }
@@ -262,6 +283,71 @@ internal object SystemFontStore {
         }
         notifyReady(context)
         FontOperation.current()?.complete()
+    }
+
+    /** Restore backed-up custom fonts from their original SAF paths, then apply all slots once. */
+    @Synchronized
+    fun restoreBackup(context: Context, values: Map<String, Any>, services: List<XposedService>) {
+        val prefs = context.settingsPrefs()
+        for (key in slots) {
+            val requested = values[key] as? Int ?: continue
+            if (requested != customIndex(key)) continue
+            val source = values[sourcePathKey(key)] as? String
+            val restored = source?.let {
+                runCatching { importBackupFile(context, key, Uri.parse(it)) }
+                    .onFailure { error -> FontFailureLog.record("custom font source unavailable for $key", error) }
+                    .isSuccess
+            } == true
+            if (!restored) {
+                val fallback = defaultLocalChoice(key)
+                prefs.edit().putInt(key, fallback).remove(sourcePathKey(key)).commit()
+            }
+        }
+        for (service in services) sync(context, service)
+        if (services.isNotEmpty()) SystemFontMounts.awaitPending(context)
+    }
+
+    private fun defaultLocalChoice(key: String) = when (key) {
+        SystemFontHooks.EMOJI -> SystemFontHooks.DEFAULT_EMOJI
+        SystemFontHooks.MONO -> -1
+        else -> 0
+    }
+
+    private fun importBackupFile(context: Context, key: String, uri: Uri) {
+        val temporary = File.createTempFile("restore-", ".font", directory(context))
+        try {
+            context.contentResolver.openInputStream(uri).use { input ->
+                requireNotNull(input) { "Font source is unavailable" }
+                FileOutputStream(temporary).use { output -> input.copyTo(output); output.fd.sync() }
+            }
+            val faces = FontFileInfo.read(temporary)
+            if (key == SystemFontHooks.MONO && faces.none { it.monospace }) throw NotMonospaceFontException()
+            if (key == SystemFontHooks.EMOJI && faces.none { it.color }) throw NotColorEmojiFontException()
+            for (face in faces) Font.Builder(temporary).setTtcIndex(face.index).build()
+            val current = cache(context, key)
+            val backup = if (current.isFile) File.createTempFile("backup-", ".font", directory(context)) else null
+            if (backup != null) current.copyTo(backup, overwrite = true)
+            try {
+                if (current.exists()) check(current.delete()) { "Cannot replace cached font" }
+                check(temporary.renameTo(current)) { "Cannot restore font file" }
+            } catch (error: Throwable) {
+                if (backup != null) {
+                    current.delete()
+                    check(backup.renameTo(current)) { "Cannot restore cached font" }
+                }
+                throw error
+            } finally {
+                backup?.delete()
+            }
+            prefsSetCustom(context, key, uri)
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private fun prefsSetCustom(context: Context, key: String, uri: Uri) {
+        check(context.settingsPrefs().edit().putInt(key, customIndex(key))
+            .putString(sourcePathKey(key), uri.toString()).commit())
     }
 
     private fun notifyReady(context: Context) {

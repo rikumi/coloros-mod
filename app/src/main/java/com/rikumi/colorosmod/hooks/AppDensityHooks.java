@@ -7,6 +7,7 @@ import com.rikumi.colorosmod.xposed.XposedHelpers;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.util.DisplayMetrics;
+import com.rikumi.colorosmod.XposedInit;
 
 import com.rikumi.colorosmod.xposed.XC_MethodHook;
 import com.rikumi.colorosmod.xposed.XposedBridge;
@@ -202,6 +203,7 @@ public final class AppDensityHooks {
                     }
                 });
             }
+            hookConfigurationDensity(loader, "wallet");
             log("HOOK OK wallet DPI AutoSize entry and setters=" + setterCount);
         } catch (Throwable error) { log("Wallet density adapter: " + error); }
     }
@@ -234,8 +236,60 @@ public final class AppDensityHooks {
                             }
                         }
                     });
+            hookConfigurationDensity(loader, "gallery");
             log("HOOK OK gallery DPI BaseActivity.r0");
         } catch (Throwable error) { log("Gallery density adapter: " + error); }
+    }
+
+    /**
+     * These apps install a private density override into Context/Configuration very early,
+     * before their Activity adapters run. Normalize every app-created configuration context
+     * and resource update to the current display density while the opt-in setting is enabled.
+     */
+    private static void hookConfigurationDensity(ClassLoader loader, String app) {
+        try {
+            String packageName = app.equals("wallet") ? "com.finshell.wallet" : "com.coloros.gallery3d";
+            java.util.concurrent.atomic.AtomicBoolean applied = new java.util.concurrent.atomic.AtomicBoolean();
+            for (Method method : Resources.class.getDeclaredMethods()) {
+                if (!method.getName().equals("updateConfiguration") || method.getParameterTypes().length != 2
+                        || method.getParameterTypes()[0] != Configuration.class
+                        || method.getParameterTypes()[1] != DisplayMetrics.class) continue;
+                XposedBridge.hookMethod(method, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!packageName.equals(XposedInit.currentProcessName())) return;
+                        Context context = XposedInit.currentApplication();
+                        if (context != null && !readBool(KEY, false, context)) return;
+                        if (context == null && !readBool(KEY, false)) return;
+                        DisplayMetrics systemMetrics = Resources.getSystem().getDisplayMetrics();
+                        Configuration systemConfig = Resources.getSystem().getConfiguration();
+                        if (param.args[0] instanceof Configuration) {
+                            Configuration incoming = new Configuration((Configuration) param.args[0]);
+                            incoming.densityDpi = systemConfig.densityDpi;
+                            param.args[0] = incoming;
+                        }
+                        if (param.args[1] instanceof DisplayMetrics) {
+                            DisplayMetrics incoming = new DisplayMetrics();
+                            incoming.setTo(systemMetrics);
+                            param.args[1] = incoming;
+                        }
+                        if (applied.compareAndSet(false, true))
+                            log(app + " DPI system density restored at Resources.updateConfiguration");
+                    }
+                });
+            }
+            Method create = Context.class.getDeclaredMethod("createConfigurationContext", Configuration.class);
+            XposedBridge.hookMethod(create, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    Context context = (Context) param.thisObject;
+                    if (context == null || !packageName.equals(context.getPackageName())
+                            || !readBool(KEY, false, context) || !(param.args[0] instanceof Configuration)) return;
+                    Configuration incoming = new Configuration((Configuration) param.args[0]);
+                    incoming.densityDpi = Resources.getSystem().getConfiguration().densityDpi;
+                    param.args[0] = incoming;
+                }
+            });
+            log("HOOK OK " + app + " DPI system configuration adapters");
+        } catch (Throwable error) { log(app + " DPI configuration hook: " + error); }
     }
 
     private static boolean isWrappedInstance(Context context, Class<?> type) {

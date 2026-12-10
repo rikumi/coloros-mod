@@ -79,7 +79,7 @@ internal object SettingsBackup {
         }
     }
 
-    fun restore(context: Context, values: Map<String, Any>) {
+    suspend fun restore(context: Context, values: Map<String, Any>) {
         val prefs = context.settingsPrefs()
         val expected = prefs.all.mapValues { (_, value) -> when (value) {
             is Set<*> -> Set::class.java
@@ -88,8 +88,9 @@ internal object SettingsBackup {
         for ((key, value) in values) expected[key]?.let { type ->
             require(type.isInstance(value)) { "Invalid setting type: $key" }
         }
+        val fontValues = values.filterKeys { SystemFontStore.isFont(it) || it.endsWith("_source_path") }
         val editor = prefs.edit().clear()
-        for ((key, value) in values) when (value) {
+        for ((key, value) in values - fontValues.keys) when (value) {
             is Boolean -> editor.putBoolean(key, value)
             is Int -> editor.putInt(key, value)
             is Long -> editor.putLong(key, value)
@@ -106,8 +107,8 @@ internal object SettingsBackup {
             if (key in values) applySystemSetting(key, values[key] == true, (values[slider] as? Int) ?: 0)
         }
         SystemFontStore.enqueue {
-            MainActivity.xposedServices.forEach { SystemFontStore.sync(context, it) }
-        }
+            SystemFontStore.restoreBackup(context, fontValues, MainActivity.xposedServices.toList())
+        }.await()
     }
 }
 

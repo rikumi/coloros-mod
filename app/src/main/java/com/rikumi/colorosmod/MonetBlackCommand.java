@@ -70,12 +70,11 @@ public final class MonetBlackCommand {
             String name = PREFIX + (target.equals("android") ? "framework" : "systemui") + "_u" + user;
             Object identifier = identifierType.getConstructor(String.class, String.class).newInstance(OWNER, name);
             identifiers.add(identifier);
-            if (args[0].equals("disable")) {
-                // Unregister only overlays owned by this module; other theme tools remain untouched.
-                if (getInfo.invoke(service, identifier, user) != null)
-                    transactionBuilderType.getMethod("unregisterFabricatedOverlay", identifierType).invoke(transaction, identifier);
-                continue;
-            }
+            // Rebuild from a clean OMS registration on every apply. This also recovers
+            // fabricated overlays left behind by a previous module installation.
+            if (getInfo.invoke(service, identifier, user) != null)
+                transactionBuilderType.getMethod("unregisterFabricatedOverlay", identifierType).invoke(transaction, identifier);
+            if (args[0].equals("disable")) continue;
             Resources resources = context.getPackageManager().getResourcesForApplication(target);
             Class<?> builderType = Class.forName("android.content.om.FabricatedOverlay$Builder");
             Object overlay = builderType.getConstructor(String.class, String.class, String.class).newInstance(OWNER, name, target);

@@ -699,6 +699,9 @@ private fun SettingsSelectRow(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
+            runCatching {
+                ctx.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             importing = true
             val custom = SystemFontStore.customIndex(item.key)
             pendingSelection = item.optionValues?.indexOf(custom) ?: custom
