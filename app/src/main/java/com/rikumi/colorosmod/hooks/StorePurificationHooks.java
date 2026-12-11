@@ -28,19 +28,28 @@ public final class StorePurificationHooks {
     private static final String SOFTWARE_MODE = "colorosmod.store.emptySoftware";
     private static final String SOFTWARE = PAGE + "main.app.AppGroupFragment";
     private static boolean attempted;
+    private static boolean attachHooked;
     private static final java.util.Set<Method> navigationMethods = new java.util.HashSet<>();
 
     private StorePurificationHooks() {}
-    private static boolean enabled(String option) { return readBool("store_" + option, false); }
+    // Hook callbacks may execute on the store's main thread. Never wait for settings IPC here;
+    // the snapshot is started as soon as Application.attach provides a Context.
+    private static boolean enabled(String option) { return readBoolCached("store_" + option, false); }
 
     public static void hookStore(XC_LoadPackage.LoadPackageParam pkg) {
         Context context = currentApplication();
         if (context != null) {
             installForVersion(context, pkg.classLoader);
         } else {
+            synchronized (StorePurificationHooks.class) {
+                if (attachHooked) return;
+                attachHooked = true;
+            }
             XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
-                    installForVersion((Context) p.args[0], pkg.classLoader);
+                    Context attached = (Context) p.args[0];
+                    startSettingsLoader();
+                    installForVersion(attached, pkg.classLoader);
                 }
             });
         }
@@ -50,6 +59,7 @@ public final class StorePurificationHooks {
         if (attempted || !"com.heytap.market".equals(context.getPackageName())) return;
         attempted = true;
         try {
+            startSettingsLoader();
             install(cl);
         } catch (Throwable t) { log("Store purification initialization: " + t); }
     }
@@ -84,6 +94,31 @@ public final class StorePurificationHooks {
         } catch (Throwable t) { log("Store hook unavailable " + type + "#" + name + ": " + t); }
     }
 
+    private static void hookCompatible(ClassLoader cl, String type, String[] names, boolean before,
+                                       Action action, String... parameters) {
+        try {
+            Class<?> target = Class.forName(type, false, cl);
+            Class<?>[] types = new Class<?>[parameters.length];
+            for (int i = 0; i < types.length; i++) {
+                types[i] = switch (parameters[i]) {
+                    case "boolean" -> boolean.class;
+                    case "int" -> int.class;
+                    default -> Class.forName(parameters[i], false, cl);
+                };
+            }
+            for (String name : names) {
+                try {
+                    target.getDeclaredMethod(name, types);
+                    hook(cl, type, name, before, action, parameters);
+                    return;
+                } catch (NoSuchMethodException ignored) { }
+            }
+            log("Store hook unavailable " + type + " methods=" + java.util.Arrays.toString(names));
+        } catch (Throwable error) {
+            log("Store hook lookup failed " + type + ": " + error);
+        }
+    }
+
     private static void install(ClassLoader cl) {
         installEmptySoftware(cl);
         installStyles(cl);
@@ -107,10 +142,8 @@ public final class StorePurificationHooks {
                     });
         } catch (Throwable error) { log("Store navigation presenter unavailable: " + error); }
 
-        // o9b is the actual tab navigation data manager. Filter every cache/network refresh here.
-        hook(cl, "a.a.a.o9b", "m36690", true, p -> {
-            if (tabsFiltered()) p.args[0] = visibleTabs(list(p.args[0]));
-        }, "java.util.List");
+        // The old a.a.a.o9b refresh manager was removed in 26.11.3. The presenter accessor
+        // below resolves the current manager instance and hooks its List-based update methods.
         tagPresenter(cl, PAGE + "main.home.HomeChosenCardAdapterPresenter", "home");
         tagPresenter(cl, MARKET + "search.core.fragment.home.SearchHomeCardAdapterPresenter", "search");
         try {
@@ -208,8 +241,8 @@ public final class StorePurificationHooks {
         }
         // 更新页最终接收的卡片包含“新的应用，新的心情”等推广区。
         // 保留原生绑定后的布局处理，仅将推荐数据置空，不影响待更新应用和忽略列表。
-        hook(cl, MARKET + "appmanage.core.upgrade.upgrademgr.recyclerview.AppUpdateFragment",
-                "ၿ", true, p -> {
+        hookCompatible(cl, MARKET + "appmanage.core.upgrade.upgrademgr.recyclerview.AppUpdateFragment",
+                new String[]{"ĩ", "ၿ"}, true, p -> {
                     if (enabled("hide_update_recommendations")) p.args[0] = new ArrayList<>();
                 }, "java.util.List");
     }

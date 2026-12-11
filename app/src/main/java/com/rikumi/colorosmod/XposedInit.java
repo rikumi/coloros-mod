@@ -1184,6 +1184,16 @@ public class XposedInit extends XposedModule {
     public void onPackageLoaded(@NonNull PackageLoadedParam param) {
 
         String packageName = param.getPackageName();
+        if ("com.heytap.market".equals(packageName)) {
+            XC_LoadPackage.LoadPackageParam lpparam = new XC_LoadPackage.LoadPackageParam();
+            lpparam.packageName = packageName;
+            lpparam.processName = sProcessName;
+            lpparam.classLoader = param.getDefaultClassLoader();
+            lpparam.appInfo = param.getApplicationInfo();
+            lpparam.isFirstApplication = param.isFirstPackage();
+            StorePurificationHooks.hookStore(lpparam);
+            return;
+        }
         if ("com.finshell.wallet".equals(packageName)
                 || "com.coloros.gallery3d".equals(packageName)) {
             hookAppDensityEarly(param.getDefaultClassLoader(), packageName);
