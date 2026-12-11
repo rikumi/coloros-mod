@@ -723,6 +723,8 @@ public final class QsHooks {
             log("HOOK FAIL OplusQsBaseToggleSliderLayout#updateRadius :: " + Log.getStackTraceString(t));
         }
 
+        hookQsDetailSliderCornerRadius(lpparam);
+
         hookQsHighlightTileOutline(lpparam, "com.oplus.systemui.qs.res.domain.interactor."
                 + "StdQSTileResInteractor$startHighlightTileOutlineCollection$2");
         hookQsHighlightTileOutline(lpparam, "com.oplus.systemui.qs.res.domain.interactor."
@@ -750,16 +752,65 @@ public final class QsHooks {
         Object natural = naturalSliderRoundParams(layout, requestedRadius);
         float radius = ((Number) XposedHelpers.callMethod(natural, "getRadius")).floatValue();
         float weight = ((Number) XposedHelpers.callMethod(natural, "getWeight")).floatValue();
-        if (XposedHelpers.getFloatField(slider, "mBackgroundRoundCornerWeight") == weight
-                && XposedHelpers.getFloatField(slider, "mBackgroundRadius") == radius) return;
-        XposedHelpers.callMethod(slider, "setBackgroundRoundCornerWeight", weight);
-        XposedHelpers.callMethod(slider, "setBackgroundRadius", radius);
-        XposedHelpers.callMethod(slider, "setPaddingVertical", radius);
-        Object listener = XposedHelpers.getObjectField(layout, "onRadiusUpdateListener");
-        if (listener != null) XposedHelpers.callMethod(listener, "invoke", requestedRadius, natural);
-        if (android.os.Build.VERSION.SDK_INT >= 37)
-            XposedHelpers.callMethod(slider, "updateBaseMixColorDrawableRadius", XposedHelpers.getFloatField(slider, "mCurProgressRadius"));
-        else XposedHelpers.callMethod(slider, "updateBaseMixColorDrawableRadius");
+        boolean shapeChanged = XposedHelpers.getFloatField(slider, "mBackgroundRoundCornerWeight") != weight
+                || XposedHelpers.getFloatField(slider, "mBackgroundRadius") != radius;
+        if (shapeChanged) {
+            XposedHelpers.callMethod(slider, "setBackgroundRoundCornerWeight", weight);
+            XposedHelpers.callMethod(slider, "setBackgroundRadius", radius);
+            XposedHelpers.callMethod(slider, "setPaddingVertical", radius);
+            Object listener = XposedHelpers.getObjectField(layout, "onRadiusUpdateListener");
+            if (listener != null) XposedHelpers.callMethod(listener, "invoke", requestedRadius, natural);
+        }
+        // The long-press expanded slider can change size while keeping the same configured
+        // radius. Its mixed-color drawable caches the old bounds, so refresh it even when
+        // the COUI radius fields already match.
+        updateQsSliderMixRadius(slider);
+    }
+
+    private static void hookQsDetailSliderCornerRadius(XC_LoadPackage.LoadPackageParam pkg) {
+        String type = "com.oplus.systemui.qs.slider.OplusQsDetailToggleSliderLayout";
+        try {
+            XposedHelpers.findAndHookMethod(type, pkg.classLoader, "setCornerRadius", float.class,
+                    new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam p) {
+                            try {
+                                Float radius = resolveQsCornerRadiusPx(p.thisObject);
+                                if (radius != null) p.args[0] = radius;
+                            } catch (Throwable error) { log("qs_radius detail slider input failed: " + error); }
+                        }
+
+                        @Override protected void afterHookedMethod(MethodHookParam p) {
+                            if (p.hasThrowable() || qsCornerRadiusPercent() == null) return;
+                            try {
+                                Object slider = XposedHelpers.callMethod(p.thisObject, "getSlider");
+                                if (slider != null)
+                                    applyNaturalSliderRoundParams((View) p.thisObject, slider, (Float) p.args[0]);
+                            } catch (Throwable error) { log("qs_radius detail slider apply failed: " + error); }
+                        }
+                    });
+            log("HOOK OK OplusQsDetailToggleSliderLayout#setCornerRadius");
+        } catch (Throwable error) {
+            log("HOOK FAIL OplusQsDetailToggleSliderLayout#setCornerRadius :: " + error);
+        }
+    }
+
+    private static void updateQsSliderMixRadius(Object slider) {
+        try {
+            java.lang.reflect.Method radiusMethod = null, noArgMethod = null;
+            for (java.lang.reflect.Method method : slider.getClass().getMethods()) {
+                if (!method.getName().equals("updateBaseMixColorDrawableRadius")) continue;
+                Class<?>[] parameters = method.getParameterTypes();
+                if (parameters.length == 1 && parameters[0] == float.class) radiusMethod = method;
+                else if (parameters.length == 0) noArgMethod = method;
+            }
+            if (radiusMethod != null) {
+                radiusMethod.invoke(slider, XposedHelpers.getFloatField(slider, "mCurProgressRadius"));
+            } else if (noArgMethod != null) {
+                noArgMethod.invoke(slider);
+            } else {
+                throw new NoSuchMethodException("updateBaseMixColorDrawableRadius");
+            }
+        } catch (Throwable error) { log("qs_radius mix drawable refresh failed: " + error); }
     }
 
     // 旧版 ROM 的磁贴圆角入口: 直接改返回的半径(px), 比替换 outline provider 更靠上游。
