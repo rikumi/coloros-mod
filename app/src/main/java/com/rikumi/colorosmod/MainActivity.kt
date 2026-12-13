@@ -501,6 +501,7 @@ private val PURIFICATION: List<SettingsItem> = listOf(
         developerConfirmedSubtitle = R.string.ui_about_device_card_hint),
     SwitchItem("about_device_hide_marketing_enabled", R.string.ui_about_device_hide_marketing),
     SwitchItem("settings_disabled_module_spacing", R.string.ui_settings_disabled_module_spacing),
+    SwitchItem(com.rikumi.colorosmod.hooks.GmsAutofillImeHooks.KEY, R.string.ui_block_gms_autofill_ime),
     SwitchItem(MonetBlack.KEY, R.string.ui_system_monet_oled_black, rootBacked = true, masterManaged = false),
     GroupTitleItem(R.string.installer_group),
     SwitchItem(InstallerSettings.RESTORE, R.string.installer_restore_legacy, rootBacked = true, masterManaged = false),
