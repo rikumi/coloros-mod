@@ -91,26 +91,51 @@ public final class FingerprintRingHooks {
     }
 
     public static void refresh() {
-        boolean enabled = readBool(KEY_KEYGUARD_FINGERPRINT_RING_ENABLED, false);
+        boolean enabled = readBoolCached(KEY_KEYGUARD_FINGERPRINT_RING_ENABLED, false);
         if (enabled == sEnabled) return;
         sEnabled = enabled;
-        new Handler(Looper.getMainLooper()).post(() -> {
-            Object mech = sMech.get();
-            if (mech == null) return;
+        Object mech = sMech.get();
+        if (mech == null) return;
+        resolveRefreshHandler(mech).post(() -> {
+            Object currentMech = sMech.get();
+            if (currentMech == null) return;
             try {
                 // Discard only our missing-resource placeholders before restoring native art.
-                sIconFields.clearMatching(mech, drawable -> drawable instanceof RingDrawable);
-                ImageView icon = (ImageView) XposedHelpers.getObjectField(mech, "fpIcon");
+                sIconFields.clearMatching(currentMech, drawable -> drawable instanceof RingDrawable);
+                ImageView icon = (ImageView) XposedHelpers.getObjectField(currentMech, "fpIcon");
                 if (icon != null && icon.getDrawable() instanceof RingDrawable) icon.setImageDrawable(null);
-                XposedHelpers.callMethod(mech, "loadAnimDrawables");
+                XposedHelpers.callMethod(currentMech, "loadAnimDrawables");
                 for (String field : new String[]{"fpIcon", "fpIconShadow", "fpIconShadowOther"}) {
-                    ImageView view = (ImageView) XposedHelpers.getObjectField(mech, field);
+                    ImageView view = (ImageView) XposedHelpers.getObjectField(currentMech, field);
                     if (view != null) view.invalidate();
                 }
             } catch (Throwable t) {
                 log("fingerprint ring refresh: " + t);
             }
         });
+    }
+
+    static Handler resolveRefreshHandler(Object mech) {
+        if (mech != null) {
+            try {
+                Object handler = XposedHelpers.getObjectField(mech, "opticalUiUpdateHandler");
+                if (handler instanceof Handler h) {
+                    return h;
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Object icon = XposedHelpers.getObjectField(mech, "fpIcon");
+                if (icon instanceof ImageView view) {
+                    Handler viewHandler = view.getHandler();
+                    if (viewHandler != null) {
+                        return viewHandler;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return new Handler(Looper.getMainLooper());
     }
 
     private static final class RingDrawable extends Drawable {

@@ -281,9 +281,8 @@ public class XposedInit extends XposedModule {
     }
 
     public static java.util.Set<android.content.ComponentName> getHiddenLauncherComponents() {
-        if (!sSettingsLoaded && "com.android.launcher".equals(sProcessName)
-                && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            requestRefresh();
+        if (!sSettingsLoaded && "com.android.launcher".equals(sProcessName) && isMainThread()) {
+            requestRefreshIfIdle();
             LauncherHooks.onHiddenLauncherSettingsUnavailable();
             return hiddenLauncherComponents(sSnapshot);
         }
@@ -412,10 +411,20 @@ public class XposedInit extends XposedModule {
         sWorkerHandler.post(new Runnable() {
             @Override
             public void run() {
+                if (sIsSystemServer) {
+                    allowBinderBlockingForCurrentThread();
+                }
                 registerSettingsObserverOnWorker();
                 refreshSettings();
             }
         });
+    }
+
+    private static void allowBinderBlockingForCurrentThread() {
+        try {
+            XposedHelpers.callStaticMethod(android.os.Binder.class, "allowBlockingForCurrentThread");
+        } catch (Throwable ignored) {
+        }
     }
 
     // 必须在 worker 线程调用: 注册 ContentObserver, callback handler = sWorkerHandler。
@@ -453,6 +462,11 @@ public class XposedInit extends XposedModule {
             sAppContext = currentApplication();
         }
         return sAppContext != null;
+    }
+
+    private static void requestRefreshIfIdle() {
+        if (sRetryQueued || sRefreshQueued) return;
+        requestRefresh();
     }
 
     private static void requestRefresh() {
@@ -1409,7 +1423,7 @@ public class XposedInit extends XposedModule {
                 sAppContext = app != null ? app : context;
             }
             if (sWorkerThread == null || !sWorkerThread.isAlive()) startSettingsLoader();
-            else if (!sSettingsLoaded) requestRefresh();
+            else if (!sSettingsLoaded) requestRefreshIfIdle();
             return readBoolCached(key, def);
         }
         return readBool(key, def);
@@ -1446,13 +1460,30 @@ public class XposedInit extends XposedModule {
         return def;
     }
 
-    // 桌面与 system_server 只读本地值；其他进程保留首次等待和同步查询兜底。
+    private static boolean isMainThread() {
+        try {
+            android.os.Looper main = android.os.Looper.getMainLooper();
+            return main != null && android.os.Looper.myLooper() == main;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean shouldAvoidSyncSettingsQuery() {
+        return sIsSystemServer
+                || "com.android.launcher".equals(sProcessName)
+                || "com.android.systemui".equals(sProcessName)
+                || "com.android.systemui".equals(sHookedPackageName)
+                || isMainThread();
+    }
+
+    // system_server、桌面、SystemUI 以及所有进程的主线程只读本地值；其他进程后台线程保留首次等待和同步查询兜底。
     private static Object settingsValue(String key) {
         Integer v = sSnapshot.get(key);
         if (v != null) return v;
 
-        if (sIsSystemServer || "com.android.launcher".equals(sProcessName)) {
-            if (!sIsSystemServer && !sSettingsLoaded) requestRefresh();
+        if (shouldAvoidSyncSettingsQuery()) {
+            if (!sIsSystemServer && !sSettingsLoaded) requestRefreshIfIdle();
             Object[] cached = sCache.get(key);
             return cached != null ? cached[1] : null;
         }
@@ -1464,10 +1495,11 @@ public class XposedInit extends XposedModule {
         return queryProviderSync(key);
     }
 
-    // 同步 Provider 查询(旧通道), 仅在后台预热不可达时兜底; 结果按 TTL 写入 sCache 作粘性缓存。
+    // 同步 Provider 查询(旧通道), 仅在后台预热不可达时兜底; 成功与失败结果均按 TTL 写入 sCache 防止重试风暴。
     private static Object queryProviderSync(String key) {
+        long now = System.currentTimeMillis();
         Object[] cached = sCache.get(key);
-        if (cached != null && System.currentTimeMillis() - (Long) cached[0] < CACHE_TTL_MS) {
+        if (cached != null && now - (Long) cached[0] < CACHE_TTL_MS) {
             return cached[1];
         }
         try {
@@ -1493,7 +1525,9 @@ public class XposedInit extends XposedModule {
         } catch (Throwable ignored) {
         }
 
-        return cached != null ? cached[1] : null;
+        Object fallback = cached != null ? cached[1] : null;
+        sCache.put(key, new Object[]{System.currentTimeMillis(), fallback});
+        return fallback;
     }
 
     public static float readDensity() {
