@@ -395,6 +395,8 @@ public final class AppNavigationHooks {
             main.removeCallbacks(state.tick);
             state.cancelRequests();
             state.restoreNavigationBackground();
+            if (state.effect != null) try { state.effect.pinToTaskCard(); }
+            catch (ReflectiveOperationException | RuntimeException error) { state.report(error); }
             try { reapply(state.transitions()); }
             catch (ReflectiveOperationException error) { state.report(error); }
         }
@@ -414,6 +416,7 @@ public final class AppNavigationHooks {
                         && state.task.surface.isValid() && enabled()
                         && info.topActivity != null && selectedApplications()
                                 .contains(info.topActivity.getPackageName())) {
+                    if (state.effect != null) state.effect.followAppWindow();
                     if (state.effect != null && state.color != null && !shadeVisible) state.clearNavigationBackground();
                     else if (state.effect == null) state.color = null;
                     reapply(state.transitions());
@@ -534,7 +537,7 @@ public final class AppNavigationHooks {
         }
 
         void startCapture(Rect navigation, int token) throws ReflectiveOperationException {
-            if (effect == null && task.windowSurface != null) {
+            if (effect == null) {
                 long effectToken = ++effectVersion;
                 effect = new ColorOsNavigationEffect(classLoader, main, task, navigation, (picked, alpha) -> {
                     if (paused || closed || !attached || token != generation || effectToken != effectVersion

@@ -14,13 +14,13 @@ import java.util.function.BiConsumer;
 
 final class ColorOsNavigationEffect implements AutoCloseable {
     private final Handler main;
-    private final SurfaceControl parent, layer;
+    private final SurfaceControl parent, layer, appSurface;
     private final ColorOsNavigationPolicy policy;
-    private final Method setBuffer, setColorSpace, metadata, setColor;
+    private final Method setBuffer, setColorSpace, metadata, setColor, setRelativeLayer;
     private final Object listener;
     private final BiConsumer<Integer, Float> colors;
     private final Runnable reduce;
-    private volatile boolean closed;
+    private volatile boolean closed, pinned;
     private boolean shortRefresh;
     private int frameRate = -1000;
     private float downX, downY;
@@ -32,13 +32,14 @@ final class ColorOsNavigationEffect implements AutoCloseable {
         this.main = main;
         this.colors = colors;
         policy = target.policy;
+        appSurface = target.windowSurface;
         Class<?> transaction = SurfaceControl.Transaction.class;
         setColor = transaction.getMethod("setColor", SurfaceControl.class, float[].class);
         setBuffer = transaction.getMethod("setBuffer", SurfaceControl.class, HardwareBuffer.class);
         setColorSpace = transaction.getMethod("setColorSpace", SurfaceControl.class, ColorSpace.class);
         metadata = transaction.getMethod("setMetadata", SurfaceControl.class, int.class, int.class);
         Method trusted = transaction.getMethod("setTrustedOverlay", SurfaceControl.class, boolean.class);
-        Method relative = transaction.getMethod("setRelativeLayer", SurfaceControl.class, SurfaceControl.class, int.class);
+        setRelativeLayer = transaction.getMethod("setRelativeLayer", SurfaceControl.class, SurfaceControl.class, int.class);
         Class<?> callback = null;
         Method addListener = null;
         try {
@@ -51,7 +52,11 @@ final class ColorOsNavigationEffect implements AutoCloseable {
             if ("onColorPicked".equals(method.getName())) {
                 int color = ColorOsNavigationPolicy.toArgb((Integer) args[0]);
                 float alpha = (Float) args[1];
-                main.post(() -> { if (!closed) colors.accept(color, alpha); });
+                main.post(() -> {
+                    if (closed) return;
+                    if (!pinned) applyPickedColor(color, alpha);
+                    colors.accept(color, alpha);
+                });
             } else if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
             else if ("equals".equals(method.getName())) return proxy == args[0];
             else if ("toString".equals(method.getName())) return "ColorOSMod native navigation color listener";
@@ -68,7 +73,7 @@ final class ColorOsNavigationEffect implements AutoCloseable {
         SurfaceControl created = null;
         try {
             SurfaceControl.Builder builder = new SurfaceControl.Builder().setName(ColorOsNavigationPolicy.LAYER_NAME)
-                    .setParent(parent).setOpaque(true);
+                    .setParent(target.surface).setOpaque(true);
             ownerMetadata.invoke(builder, 1, target.uid);
             ownerMetadata.invoke(builder, 2, 1);
             ownerMetadata.invoke(builder, 3, target.id);
@@ -79,10 +84,11 @@ final class ColorOsNavigationEffect implements AutoCloseable {
             try (SurfaceControl.Transaction t = new SurfaceControl.Transaction()) {
                 trusted.invoke(t, layer, true);
                 if (addListener != null) addListener.invoke(t, layer, listener);
-                else t.setAlpha(layer, 0f);
+                t.setAlpha(layer, 0f);
                 t.setLayer(parent, Integer.MIN_VALUE).setPosition(parent, 0, 0).setVisibility(parent, true);
                 // Keep the native fill above the app while its sampling buffer stays below it.
-                relative.invoke(t, layer, target.windowSurface, 1);
+                if (target.windowSurface != null) setRelativeLayer.invoke(t, layer, target.windowSurface, 1);
+                else t.setLayer(layer, Integer.MAX_VALUE);
                 t.setCrop(layer, crop).setVisibility(layer, true).apply();
             }
         } catch (ReflectiveOperationException | RuntimeException error) {
@@ -119,6 +125,39 @@ final class ColorOsNavigationEffect implements AutoCloseable {
         buffers.replace(buffer);
         if (picked != null) main.post(() -> { if (!closed) colors.accept(picked, 1f); });
         return true;
+    }
+
+    synchronized void pinToTaskCard() throws ReflectiveOperationException {
+        if (closed) return;
+        pinned = true;
+        main.removeCallbacks(reduce);
+        shortRefresh = false;
+        try (SurfaceControl.Transaction t = new SurfaceControl.Transaction()) {
+            // Recents can place its app snapshot above the live app window. Keep the
+            // navigation strip above the task contents while remaining a child of the
+            // task surface, so it follows the card's transform and clipping.
+            t.setLayer(layer, Integer.MAX_VALUE).setVisibility(layer, true).apply();
+        }
+    }
+
+    synchronized void followAppWindow() throws ReflectiveOperationException {
+        if (closed) return;
+        pinned = false;
+        try (SurfaceControl.Transaction t = new SurfaceControl.Transaction()) {
+            if (appSurface != null && appSurface.isValid()) setRelativeLayer.invoke(t, layer, appSurface, 1);
+            else t.setLayer(layer, Integer.MAX_VALUE);
+            t.setVisibility(layer, true).apply();
+        }
+    }
+
+    private void applyPickedColor(int color, float alpha) {
+        try (SurfaceControl.Transaction t = new SurfaceControl.Transaction()) {
+            setColor.invoke(t, layer, new float[]{Color.red(color) / 255f,
+                    Color.green(color) / 255f, Color.blue(color) / 255f});
+            t.setAlpha(layer, alpha > 0f ? 1f : 0f).setVisibility(layer, true).apply();
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            com.rikumi.colorosmod.XposedInit.log("native navigation card color update failed: " + error);
+        }
     }
 
     private static Integer sampleEdge(HardwareBuffer buffer, ColorSpace colorSpace, Rect navigation) {
