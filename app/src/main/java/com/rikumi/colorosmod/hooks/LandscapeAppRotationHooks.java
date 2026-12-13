@@ -45,31 +45,49 @@ final class LandscapeAppRotationHooks {
     private static Method findDirectionMethod(ClassLoader loader, Class<?> direction)
             throws ReflectiveOperationException {
         Class<?> utility = XposedHelpers.findClassIfExists(ROTATION_UTIL, loader);
-        if (utility == null) {
-            // Launcher 17.5.5 merges the utility into p16 and moves the params to ah9.
-            // App launch, close, and swipe-home still call this native RUS-gated resolver.
-            Class<?> mergedUtility = Class.forName("p16", false, loader);
-            Class<?> params = Class.forName("ah9", false, loader);
-            Method method = mergedUtility.getDeclaredMethod("w", params);
-            if (Modifier.isStatic(method.getModifiers()) && method.getReturnType() == direction) {
-                return method;
+        if (utility != null) {
+            // Launcher 17.3.12 keeps the params nested. The direction reversal
+            // method takes the enum itself and is used during predictive-back cancellation.
+            Method target = null;
+            for (Method method : utility.getDeclaredMethods()) {
+                Class<?>[] args = method.getParameterTypes();
+                if (!Modifier.isStatic(method.getModifiers()) || method.getReturnType() != direction
+                        || args.length != 1 || args[0] == direction
+                        || !args[0].getName().startsWith(ROTATION_UTIL + "$")) continue;
+                if (target != null) throw new IllegalStateException("Ambiguous rotation direction method");
+                target = method;
             }
-            throw new NoSuchMethodException("p16#w(ah9) rotation direction");
+            if (target != null) return target;
         }
 
-        // Launcher 17.3.12 keeps the params nested. The direction reversal method
-        // takes the enum itself and is used during predictive-back cancellation.
-        Method target = null;
-        for (Method method : utility.getDeclaredMethods()) {
-            Class<?>[] args = method.getParameterTypes();
-            if (!Modifier.isStatic(method.getModifiers()) || method.getReturnType() != direction
-                    || args.length != 1 || args[0] == direction
-                    || !args[0].getName().startsWith(ROTATION_UTIL + "$")) continue;
-            if (target != null) throw new IllegalStateException("Ambiguous rotation direction method");
-            target = method;
+        // Launcher 17.6.3 moves the resolver to aw1.s(wi9).
+        Method method = findMergedResolver(loader, direction,
+                new String[]{"defpackage.aw1", "aw1"}, "s",
+                new String[]{"defpackage.wi9", "wi9"});
+        if (method != null) return method;
+
+        // Launcher 17.5.5 used p16.w(ah9). Keep this fallback for devices that
+        // have not received the 17.6.3 Launcher update.
+        method = findMergedResolver(loader, direction,
+                new String[]{"p16", "defpackage.p16"}, "w",
+                new String[]{"ah9", "defpackage.ah9"});
+        if (method != null) return method;
+        throw new NoSuchMethodException("landscape app rotation direction resolver");
+    }
+
+    private static Method findMergedResolver(ClassLoader loader, Class<?> direction,
+            String[] owners, String methodName, String[] parameterNames) {
+        for (String ownerName : owners) for (String parameterName : parameterNames) {
+            try {
+                Class<?> owner = Class.forName(ownerName, false, loader);
+                Class<?> parameter = Class.forName(parameterName, false, loader);
+                Method method = owner.getDeclaredMethod(methodName, parameter);
+                if (Modifier.isStatic(method.getModifiers()) && method.getReturnType() == direction) return method;
+            } catch (ClassNotFoundException | NoSuchMethodException ignored) {
+                // Try the package-qualified or legacy obfuscated name.
+            }
         }
-        if (target == null) throw new NoSuchMethodException("getAppRotationDirection");
-        return target;
+        return null;
     }
 
     private LandscapeAppRotationHooks() {}
