@@ -1,767 +1,861 @@
 package com.rikumi.colorosmod.hooks;
 
-import android.app.ActivityManager;
-import android.app.KeyguardManager;
-import com.rikumi.colorosmod.AppNavigationSettings;
-import com.rikumi.colorosmod.XposedInit;
-import com.rikumi.colorosmod.xposed.XC_LoadPackage;
-import com.rikumi.colorosmod.xposed.XposedHelpers;
-import io.github.libxposed.api.XposedInterface;
-import java.util.ArrayList;
-import java.util.Set;
-import java.util.Collections;
-import android.graphics.Bitmap;
-import android.graphics.Color;
-import android.graphics.ColorSpace;
-import android.view.InputEvent;
-import android.view.MotionEvent;
+import static com.rikumi.colorosmod.XposedInit.log;
+import static com.rikumi.colorosmod.XposedInit.readBoolCached;
+
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.res.Configuration;
 import android.graphics.Rect;
-import android.graphics.drawable.Drawable;
-import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.InsetDrawable;
 import android.hardware.HardwareBuffer;
+import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
-import android.os.Looper;
-import android.view.View;
+import android.os.Process;
 import android.view.SurfaceControl;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+
+import com.rikumi.colorosmod.AppNavigationSettings;
+import com.rikumi.colorosmod.XposedInit;
+import com.rikumi.colorosmod.xposed.XC_MethodHook;
+import com.rikumi.colorosmod.xposed.XposedHelpers;
+
 import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.List;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.Map;
-import java.util.function.BiConsumer;
-import java.util.function.ObjIntConsumer;
+import java.util.Set;
 
+/**
+ * Drives ColorOS 17's native SurfaceFlinger navigation-bar color-pick fill directly from
+ * {@code system_server}, without injecting into any third-party application process.
+ *
+ * <p>For selected apps whose window skipped ColorOS's client-side pick-fill (e.g. due to
+ * {@code EdgeToEdgeEnforced} or {@code app already adapt nav bar bg}), this attaches the
+ * native {@code DecorNavBarBg-OverlayLayer} buffer child directly under the window's client
+ * {@code VRI-} {@link SurfaceControl} with {@code metadata(105, 1)} ({@code forceFillOverlayer=1}),
+ * so SurfaceFlinger's {@code OplusColorPickFill} GPU pipeline samples and fills the navigation
+ * bar background natively, while {@code DisplayPolicy} clears the opaque nav-bar flag.
+ */
 public final class AppNavigationHooks {
-    interface Installer {
-        void hook(String name, String method, XposedInterface.Hooker hooker, Class<?>... parameters);
-    }
-    private static volatile AppNavigationHooks instance;
-    private final java.util.List<XposedInterface.HookHandle> hooks = new ArrayList<>();
-    private volatile boolean paused, closed;
-    private final Set<NavigationCaptureCallback> captures = java.util.concurrent.ConcurrentHashMap.newKeySet();
-    private HandlerThread workerThread, captureThread;
-    private Set<String> packages = Collections.emptySet();
-    private boolean lastEnabled;
+    private static final String LAYER_NAME = "DecorNavBarBg-OverlayLayer";
+    private static final String DISPLAY_POLICY = "com.android.server.wm.DisplayPolicy";
+    private static final String DISPLAY_POLICY_EXT = "com.android.server.wm.DisplayPolicyExtImpl";
+    private static final String WINDOW_STATE = "com.android.server.wm.WindowState";
+    private static final String NAV_BAR_BG_SERVER = "com.android.server.wm.OplusNavBarBgSystemServer";
 
-    public static void hook(XC_LoadPackage.LoadPackageParam lp) {
-        if (instance != null) return;
-        AppNavigationHooks owner = new AppNavigationHooks();
+    private static final String KEY_GLOBAL_ENABLE_ALL_THIRDAPP = "global_enable_all_thirdapp";
+    private static final String KEY_NAVBAR_APPLICATION_NAME = "navbar_application_name";
+    private static final String KEY_ACTIVITY_BLACK_LIST = "activity_black_list";
+    private static final String KEY_IS_IME_PKG = "is_ime_pkg";
+
+    private static final int META_FRAME_RATE = 101;
+    private static final int META_FULLSCREEN_VARIANCE = 102;
+    private static final int META_VARIANCE = 103;
+    private static final int META_FORCE_FILL_OVERLAYER = 105;
+    private static final int META_FILL_TOP_EXTEND_PX = 106;
+    private static final int META_MAX_PICK_LAYERS = 107;
+
+    private static final int DEFAULT_FRAME_RATE = 0;
+    private static final int DEFAULT_FULLSCREEN_VARIANCE = 100;
+    private static final int DEFAULT_VARIANCE = 25;
+    private static final int DEFAULT_MAX_PICK_LAYERS = 5;
+    // HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE (0x100) | USAGE_COMPOSER_OVERLAY (0x800)
+    private static final long BUFFER_USAGE = 2304L;
+    private static final long BUFFER_CLOSE_DELAY_MS = 200L;
+
+    private static volatile boolean hooksInstalled;
+    private static volatile boolean closed;
+    private static volatile Settings settings = new Settings(false, Collections.emptySet());
+
+    private static HandlerThread workerThread;
+    private static Handler workerHandler;
+
+    private static Class<?> navBarBgServerClass;
+    private static Method getNavBarBgInstance;
+    private static Method isGestureModeMethod;
+    private static Method isNavbarHandleHideMethod;
+    private static Method isGameModeMethod;
+
+    private static Constructor<SurfaceControl> copySurfaceCtor;
+    private static Method isSameSurfaceMethod;
+    private static Method setBufferMethod;
+    private static Method setBufferSizeMethod;
+    private static Method setTrustedOverlayMethod;
+    private static Method setMetadataMethod;
+
+    // Guarded by activeLock. Holds WindowState instances currently backed by our native overlay.
+    private static final Object activeLock = new Object();
+    private static final Map<Object, Boolean> activeWindows = new IdentityHashMap<>();
+
+    // Accessed only on workerThread.
+    private static final Map<Object, OverlayEntry> overlays = new IdentityHashMap<>();
+
+    private AppNavigationHooks() {}
+
+    public static synchronized void hookSystemServer(ClassLoader loader) {
+        if (Build.VERSION.SDK_INT < 30 || loader == null) return;
+        closed = false;
+        refreshSettings();
+        ensureWorker();
+        if (hooksInstalled) return;
         try {
-            owner.install(lp.classLoader, (name, method, hooker, parameters) -> {
-                Class<?> type = XposedHelpers.findClass(name, lp.classLoader);
-                owner.hooks.add(XposedHelpers.hookChainMethod(
-                        XposedHelpers.findMethodDeclared(type, method, parameters), hooker));
-            });
-            instance = owner;
-            owner.settingsChanged();
+            resolveReflection(loader);
+
+            Class<?> windowStateClass = XposedHelpers.findClass(WINDOW_STATE, loader);
+            Class<?> displayPolicyClass = XposedHelpers.findClass(DISPLAY_POLICY, loader);
+
+            XposedHelpers.findAndHookDeclaredMethod(displayPolicyClass, "updateSystemBarsLw",
+                    windowStateClass, int.class, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (closed) return;
+                            try {
+                                evaluateDisplayPolicy(param.thisObject, param.args[0]);
+                            } catch (Throwable error) {
+                                log("AppNavigationHooks evaluateDisplayPolicy failed: " + error);
+                            }
+                        }
+                    });
+
+            XposedHelpers.findAndHookDeclaredMethod(displayPolicyClass,
+                    "drawsBarBackgroundInActivityRecord", windowStateClass, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (Boolean.TRUE.equals(param.getResult())) return;
+                            if (isManagedActiveWindow(param.args[0])) {
+                                param.setResult(true);
+                            }
+                        }
+                    });
+
+            Class<?> displayPolicyExtClass = XposedHelpers.findClassIfExists(DISPLAY_POLICY_EXT, loader);
+            if (displayPolicyExtClass != null) {
+                XposedHelpers.findAndHookDeclaredMethod(displayPolicyExtClass,
+                        "configureDecorNavBarBgOpacity", windowStateClass, int.class, new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                if (!(param.getResult() instanceof Integer appearance)) return;
+                                if ((appearance & 2) != 0 && isManagedActiveWindow(param.args[0])) {
+                                    param.setResult(appearance & ~2);
+                                }
+                            }
+                        });
+            }
+
+            XposedHelpers.findAndHookDeclaredMethod(windowStateClass, "destroySurfaceUnchecked",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            deactivateWindow(param.thisObject);
+                        }
+                    });
+
+            XposedHelpers.findAndHookDeclaredMethod(windowStateClass, "removeImmediately",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            deactivateWindow(param.thisObject);
+                        }
+                    });
+
+            try {
+                XposedHelpers.findAndHookDeclaredMethod(windowStateClass, "setClientSurface",
+                        SurfaceControl.class, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                Object win = param.thisObject;
+                                SurfaceControl incoming = (SurfaceControl) param.args[0];
+                                if (incoming == null || !incoming.isValid()) {
+                                    deactivateWindow(win);
+                                } else {
+                                    SurfaceControl existing = getClientSurface(win);
+                                    if (existing != null && !sameSurface(existing, incoming)) {
+                                        deactivateWindow(win);
+                                    }
+                                }
+                            }
+                        });
+            } catch (Throwable ignored) {
+                // Older Android versions do not have WindowState#setClientSurface.
+            }
+
+            if (navBarBgServerClass != null) {
+                try {
+                    Class<?> wpcClass = XposedHelpers.findClass(
+                            "com.android.server.wm.WindowProcessController", loader);
+                    XposedHelpers.findAndHookDeclaredMethod(navBarBgServerClass, "preBindApplicationInfo",
+                            wpcClass, Bundle.class, Context.class, new XC_MethodHook() {
+                                @Override
+                                protected void afterHookedMethod(MethodHookParam param) {
+                                    Settings current = settings;
+                                    if (!current.enabled || param.args[0] == null
+                                            || !(param.args[1] instanceof Bundle bundle)) {
+                                        return;
+                                    }
+                                    if (bundle.getBoolean(KEY_IS_IME_PKG, false)) return;
+                                    Object appInfoObj = XposedHelpers.getObjectField(param.args[0], "mInfo");
+                                    if (!(appInfoObj instanceof ApplicationInfo info)) return;
+                                    String pkg = info.packageName;
+                                    if (pkg == null || !current.packages.contains(pkg)) return;
+                                    bundle.putBoolean(KEY_GLOBAL_ENABLE_ALL_THIRDAPP, true);
+                                    bundle.putString(KEY_NAVBAR_APPLICATION_NAME, pkg);
+                                    bundle.putString(KEY_ACTIVITY_BLACK_LIST, "");
+                                }
+                            });
+                } catch (Throwable error) {
+                    log("AppNavigationHooks preBindApplicationInfo hook skipped: " + error);
+                }
+            }
+
+            hooksInstalled = true;
+            log("HOOK OK system_server native SurfaceFlinger navigation color-pick fill");
         } catch (Throwable error) {
-            for (XposedInterface.HookHandle hook : owner.hooks) hook.unhook();
-            owner.cleanup();
-            XposedInit.log("application navigation hooks failed: " + error);
+            log("HOOK FAIL system_server native SurfaceFlinger navigation color-pick fill: " + error);
         }
     }
 
     public static void onSettingsChanged() {
-        AppNavigationHooks owner = instance;
-        if (owner != null && !owner.closed && !owner.paused) owner.main.post(owner::settingsChanged);
-    }
-
-    private Set<String> selectedApplications() {
-        return XposedInit.navigationApplications();
-    }
-
-    private void settingsChanged() {
-        if (closed || paused) return;
-        Set<String> selected = selectedApplications();
-        boolean enabled = enabled();
-        if (lastEnabled == enabled && packages.equals(selected)) return;
-        lastEnabled = enabled;
-        packages = selected;
-        for (State state : states.values()) { state.reset(); state.tick(); }
-    }
-
-    public static Object captureHosts() {
-        AppNavigationHooks owner = instance;
-        return owner == null ? null : new Object[]{owner.taskSurfaces.host(), owner.states.keySet().toArray(new View[0])};
-    }
-
-    public static void restoreHosts(Object saved) {
-        AppNavigationHooks owner = instance;
-        if (owner == null || !(saved instanceof Object[])) return;
-        Object[] hosts = (Object[]) saved;
-        owner.taskSurfaces.restoreHost(hosts[0]);
-        owner.main.post(() -> {
-            if (owner.closed) return;
-            for (View view : (View[]) hosts[1]) if (view.isAttachedToWindow() && !owner.states.containsKey(view)) {
-                State state = owner.new State(view);
-                owner.states.put(view, state);
-                state.tick();
-            }
-        });
-    }
-
-    public static boolean prepareHotReload() {
-        AppNavigationHooks owner = instance;
-        if (owner == null) return true;
-        synchronized (owner.captures) {
-            owner.paused = true;
-            for (NavigationCaptureCallback capture : owner.captures) capture.cancel();
-            owner.captures.clear();
+        Settings previous = settings;
+        refreshSettings();
+        Settings current = settings;
+        if (!current.enabled) {
+            deactivateAllWindows();
+        } else if (!previous.packages.equals(current.packages)) {
+            pruneDeselectedWindows(current.packages);
         }
-        // Drain queued work before committing any destructive cleanup.
-        java.util.concurrent.CountDownLatch idle = new java.util.concurrent.CountDownLatch(2);
-        owner.worker.post(idle::countDown); owner.captureWorker.post(idle::countDown);
-        try {
-            if (!idle.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) return false;
-        } catch (InterruptedException error) { Thread.currentThread().interrupt(); return false; }
-        return true;
     }
 
-    public static void cancelHotReload() {
-        AppNavigationHooks owner = instance;
-        if (owner == null) return;
-        owner.paused = false;
-        owner.main.post(() -> { for (State state : owner.states.values()) { state.reset(); state.tick(); } });
-    }
-
-    public static void cleanupForHotReload() {
-        AppNavigationHooks owner = instance;
-        if (owner != null) owner.cleanup();
-        instance = null;
-    }
-
-    private void cleanup() {
+    public static synchronized void cleanupForHotReload() {
         closed = true;
-        synchronized (captures) {
-            for (NavigationCaptureCallback capture : captures) capture.cancel();
-            captures.clear();
+        synchronized (activeLock) {
+            activeWindows.clear();
         }
-        main.removeCallbacksAndMessages(null);
-        for (State state : states.values()) state.close();
-        states.clear();
-        if (taskSurfaces != null) taskSurfaces.releaseTargets();
-        if (workerThread != null) workerThread.quitSafely();
-        if (captureThread != null) captureThread.quitSafely();
-        try {
-            if (workerThread != null && Thread.currentThread() != workerThread) workerThread.join(1000);
-            if (captureThread != null && Thread.currentThread() != captureThread) captureThread.join(1000);
-        } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
-    }
-
-    private void startWorkers() {
-        workerThread = new HandlerThread("ColorOSMod-NavColor", android.os.Process.THREAD_PRIORITY_BACKGROUND);
-        workerThread.start(); worker = new Handler(workerThread.getLooper());
-        captureThread = new HandlerThread("ColorOSMod-NavCapture", android.os.Process.THREAD_PRIORITY_BACKGROUND);
-        captureThread.start(); captureWorker = new Handler(captureThread.getLooper());
-    }
-
-    private static java.util.function.Consumer<Object> discardCaptureBuffer(Method hardwareBuffer) {
-        // Capture only the framework Method, never an AppNavigationHooks/State instance.
-        return buffer -> {
-            if (buffer == null) return;
+        Handler handler = workerHandler;
+        HandlerThread thread = workerThread;
+        workerHandler = null;
+        workerThread = null;
+        if (handler != null) {
+            java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            handler.post(() -> {
+                try {
+                    removeAllOverlaysOnWorker();
+                } finally {
+                    latch.countDown();
+                }
+            });
             try {
-                HardwareBuffer allocation = (HardwareBuffer) hardwareBuffer.invoke(buffer);
-                if (allocation != null) allocation.close();
-            } catch (ReflectiveOperationException | RuntimeException error) {
-                XposedInit.log("navigation stale capture disposal failed: " + error);
-            }
-        };
-    }
-
-    private void reapply(Object transitions) throws ReflectiveOperationException {
-        Object light = transitions.getClass().getMethod("getLightTransitionsController").invoke(transitions);
-        float intensity = (Float) light.getClass().getMethod("getCurrentDarkIntensity").invoke(light);
-        applyIntensity.invoke(transitions, intensity);
-    }
-
-    private static Rect navigationFrame(View view) throws ReflectiveOperationException {
-        View root = view.getRootView();
-        Object params = root.getLayoutParams();
-        int bottom = 0;
-        if (params instanceof android.view.WindowManager.LayoutParams lp) {
-            try {
-                Object[] providers = (Object[]) lp.getClass().getField("providedInsets").get(lp);
-                if (providers != null) for (Object provider : providers) {
-                    if (provider == null) continue;
-                    int type = (Integer) provider.getClass().getMethod("getType").invoke(provider);
-                    if (type != android.view.WindowInsets.Type.navigationBars()) continue;
-                    android.graphics.Insets size = (android.graphics.Insets) provider.getClass()
-                            .getMethod("getInsetsSize").invoke(provider);
-                    if (size != null) bottom = size.bottom;
-                    break;
-                }
-            } catch (ReflectiveOperationException error) {
-                if (android.os.Build.VERSION.SDK_INT < 37) throw error;
-            }
-            if (bottom <= 0 && android.os.Build.VERSION.SDK_INT >= 37) {
-                android.view.WindowInsets insets = view.getRootWindowInsets();
-                if (insets != null) bottom = insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom;
+                latch.await(1000, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
             }
         }
-        if (bottom <= 0 || bottom > root.getHeight()) return new Rect();
-        int[] position = new int[2];
-        root.getLocationOnScreen(position);
-        return new Rect(position[0], position[1] + root.getHeight() - bottom,
-                position[0] + root.getWidth(), position[1] + root.getHeight());
-    }
-
-    private Class<?> navigationClass;
-    private Field navigationHints;
-    private static final String SHADE_WINDOW = "com.android.systemui.shade.NotificationShadeWindowControllerImpl";
-    private static final long SAMPLE_INTERVAL_MS = 50;
-    private static final long RECENTS_FOCUS_SETTLE_MS = 500;
-    private final BiConsumer<String, Throwable> log;
-    private final Handler main = new Handler(Looper.getMainLooper());
-    private Handler worker, captureWorker;
-    private final Map<View, State> states = new java.util.concurrent.ConcurrentHashMap<>();
-    private Constructor<?> argsBuilder, listenerConstructor;
-    private Method setCrop, setExcludeLayers, build, captureLayers, getHardwareBuffer, getColorSpace,
-            containsSecureLayers, applyIntensity;
-    private AppNavigationTaskSurface taskSurfaces;
-    private ClassLoader classLoader;
-    private final ColorOsNavigationConfig policies = new ColorOsNavigationConfig();
-    private boolean shadeVisible;
-    private volatile boolean recentsRunning, recentsCached;
-    private AppNavigationHooks() {
-        log = (message, error) -> XposedInit.log(message + (error == null ? "" : ": " + error));
-    }
-
-    void install(ClassLoader loader, AppNavigationHooks.Installer installer) throws ReflectiveOperationException {
-        classLoader = loader;
-        Class<?> nav = NavigationPlatformCompat.navigationClass(loader, "NavigationBarView");
-        navigationClass = nav;
-        navigationHints = NavigationPlatformCompat.navigationHints(nav);
-        nav.getDeclaredMethod("onAttachedToWindow");
-        nav.getDeclaredMethod("onDetachedFromWindow");
-        nav.getField("mBarTransitions");
-        nav.getField("mIsVertical");
-        nav.getField("mNavBarMode");
-        Class<?> transitions = NavigationPlatformCompat.navigationClass(loader, "NavigationBarTransitions");
-        transitions.getField("mView");
-        applyIntensity = transitions.getMethod("applyDarkIntensity", float.class);
-        Class<?> shadeState = loader.loadClass("com.android.systemui.shade.NotificationShadeWindowState");
-        loader.loadClass(SHADE_WINDOW).getDeclaredMethod("apply", shadeState);
-        Field panelVisible = shadeState.getField("panelVisible");
-        Field centerVisible = shadeState.getField("qsPanelVisible");
-        Field expanded = shadeState.getField("shadeOrQsExpanded");
-        Field blurRadius = shadeState.getField("backgroundBlurRadius");
-        Field scrimsVisibility = shadeState.getField("scrimsVisibility");
-        Field keyguardShowing = shadeState.getField("keyguardShowing");
-        Field dozing = shadeState.getField("dozing");
-        Class<?> captureApi = NavigationPlatformCompat.captureApi(loader);
-        String captureName = captureApi.getName();
-        Class<?> builder = loader.loadClass(captureName + "$LayerCaptureArgs$Builder");
-        Class<?> args = loader.loadClass(captureName + "$LayerCaptureArgs");
-        Class<?> listener = loader.loadClass(captureName + "$ScreenCaptureListener");
-        Class<?> buffer = loader.loadClass(captureName + "$ScreenshotHardwareBuffer");
-        argsBuilder = builder.getConstructor(SurfaceControl.class);
-        setCrop = builder.getMethod("setSourceCrop", Rect.class);
-        setExcludeLayers = builder.getMethod("setExcludeLayers", SurfaceControl[].class);
-        build = builder.getMethod("build");
-        listenerConstructor = listener.getConstructor(ObjIntConsumer.class);
-        getHardwareBuffer = buffer.getMethod("getHardwareBuffer");
-        getColorSpace = buffer.getMethod("getColorSpace");
-        containsSecureLayers = buffer.getMethod("containsSecureLayers");
-        captureLayers = captureApi.getMethod("captureLayers", args, listener);
-        taskSurfaces = new AppNavigationTaskSurface(loader);
-        taskSurfaces.install(installer, id -> main.post(() -> {
-            for (State state : states.values()) if (state.task != null && state.task.id == id) state.reset();
-        }), info -> main.post(() -> focusedTaskChanged(info)));
-        new AppNavigationRecentsHooks(loader).install(installer, this::recentsAnimationChanged);
-        startWorkers();
-        installer.hook(nav.getName(), "onAttachedToWindow", chain -> {
-            Object result = chain.proceed();
-            View view = (View) chain.getThisObject();
-            State state = new State(view);
-            State previous = states.put(view, state);
-            if (previous != null) previous.close();
-            state.tick();
-            return result;
-        });
-        installer.hook(nav.getName(), "onDetachedFromWindow", chain -> {
-            State state = states.remove(chain.getThisObject());
-            if (state != null) state.close();
-            return chain.proceed();
-        });
-        installer.hook(SHADE_WINDOW, "apply", chain -> {
-            Object state = chain.getArg(0);
-            if (recentsCached && (keyguardShowing.getBoolean(state) || dozing.getBoolean(state))) {
-                recentsCached = false; recentsRunning = false;
-                for (State navigation : states.values()) {
-                    navigation.reset(); navigation.scheduleSample();
-                }
-            }
-            boolean visible = panelVisible.getBoolean(state) || centerVisible.getBoolean(state)
-                    || expanded.getBoolean(state) || blurRadius.getInt(state) > 0
-                    || scrimsVisibility.getInt(state) != 0;
-            if (shadeVisible != visible) {
-                shadeVisible = visible;
-                for (State navigation : states.values()) {
-                    if (visible) navigation.reset();
-                    else navigation.scheduleSample();
-                }
-            }
-            return chain.proceed();
-        }, shadeState);
-        installer.hook(transitions.getName(), "applyDarkIntensity", chain -> {
-            View view = (View) chain.getThisObject().getClass().getField("mView").get(chain.getThisObject());
-            State state = states.get(view);
-            if (state != null && state.color != null && enabled() && !shadeVisible && !recentsCached) {
-                return chain.proceed(new Object[]{Color.luminance(state.color) > .5f ? 1f : 0f});
-            }
-            return chain.proceed();
-        }, float.class);
-        try {
-            Method input = NavigationPlatformCompat.gestureInput(loader);
-            installer.hook(input.getDeclaringClass().getName(), input.getName(), chain -> {
-                InputEvent event = (InputEvent) chain.getArg(0);
-                if (enabled() && !recentsCached && event instanceof MotionEvent) {
-                    MotionEvent motion = (MotionEvent) event;
-                    int action = motion.getActionMasked();
-                    float x = motion.getX(), y = motion.getY();
-                    int display = (Integer) XposedHelpers.callMethod(event, "getDisplayId");
-                    main.post(() -> {
-                        if (!enabled() || recentsCached) return;
-                        for (State state : states.values()) if (state.effect != null && state.view.getDisplay() != null
-                                && state.view.getDisplay().getDisplayId() == display) {
-                            try { state.effect.input(action, x, y); }
-                            catch (ReflectiveOperationException error) { state.report(error); }
-                        }
-                    });
-                }
-                return chain.proceed();
-            }, input.getParameterTypes());
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            // Touch only controls sampling refresh rate; losing this auxiliary
-            // callback must not uninstall the task/capture/background hooks.
-            log.accept("Navigation input refresh hook unavailable", error);
+        if (thread != null) {
+            thread.quitSafely();
         }
-        main.post(this::discoverAttachedNavigation);
-        log.accept("SystemUI ColorOS native navigation color-pick hooks registered: " + captureName, null);
     }
 
-    private void discoverAttachedNavigation() {
-        if (closed || paused) return;
-        try {
-            Object manager = XposedHelpers.callStaticMethod(
-                    Class.forName("android.view.WindowManagerGlobal"), "getInstance");
-            for (String name : (String[]) XposedHelpers.callMethod(manager, "getViewRootNames")) {
-                Object root = XposedHelpers.callMethod(manager, "getRootView", name);
-                if (root instanceof View) discoverNavigation((View) root);
-            }
-        } catch (Throwable error) { log.accept("Cannot discover attached navigation windows", error); }
+    private static void ensureWorker() {
+        if (workerThread != null && workerThread.isAlive() && workerHandler != null) return;
+        workerThread = new HandlerThread("ColorOSMod-NavBgOverlay", Process.THREAD_PRIORITY_DISPLAY);
+        workerThread.start();
+        workerHandler = new Handler(workerThread.getLooper());
     }
 
-    private void discoverNavigation(View view) {
-        if (navigationClass.isInstance(view) && view.isAttachedToWindow()) {
-            if (!states.containsKey(view)) {
-                State state = new State(view);
-                states.put(view, state);
-                state.tick();
-            }
+    private static void resolveReflection(ClassLoader loader) throws ReflectiveOperationException {
+        copySurfaceCtor = SurfaceControl.class.getConstructor(SurfaceControl.class, String.class);
+        isSameSurfaceMethod = SurfaceControl.class.getMethod("isSameSurface", SurfaceControl.class);
+        Class<?> tx = SurfaceControl.Transaction.class;
+        setBufferMethod = tx.getMethod("setBuffer", SurfaceControl.class, HardwareBuffer.class);
+        setBufferSizeMethod = tx.getMethod("setBufferSize", SurfaceControl.class, int.class, int.class);
+        setTrustedOverlayMethod = tx.getMethod("setTrustedOverlay", SurfaceControl.class, boolean.class);
+        setMetadataMethod = tx.getMethod("setMetadata", SurfaceControl.class, int.class, int.class);
+
+        navBarBgServerClass = XposedHelpers.findClassIfExists(NAV_BAR_BG_SERVER, loader);
+        if (navBarBgServerClass != null) {
+            getNavBarBgInstance = navBarBgServerClass.getMethod("getInstance");
+            isGestureModeMethod = navBarBgServerClass.getMethod("isGestureMode");
+            isNavbarHandleHideMethod = navBarBgServerClass.getMethod("isNavbarHandleHide");
+            isGameModeMethod = navBarBgServerClass.getMethod("isGameMode", String.class);
+        }
+    }
+
+    private static void refreshSettings() {
+        Set<String> selected = new HashSet<>(XposedInit.navigationApplications());
+        settings = new Settings(
+                readBoolCached(AppNavigationSettings.ENABLED, false),
+                Collections.unmodifiableSet(selected));
+    }
+
+    private static boolean isManagedActiveWindow(Object win) {
+        if (win == null || !settings.enabled) return false;
+        synchronized (activeLock) {
+            return Boolean.TRUE.equals(activeWindows.get(win));
+        }
+    }
+
+    private static void evaluateDisplayPolicy(Object displayPolicy, Object controllingWin) {
+        Settings current = settings;
+        if (!current.enabled) {
+            deactivateAllWindows();
             return;
         }
-        if (view instanceof android.view.ViewGroup) {
-            android.view.ViewGroup group = (android.view.ViewGroup) view;
-            for (int i = 0; i < group.getChildCount(); i++) discoverNavigation(group.getChildAt(i));
-        }
-    }
-
-    private boolean enabled() {
-        return !closed && !paused && XposedInit.readBoolCached(AppNavigationSettings.ENABLED, false);
-    }
-
-    private void recentsAnimationChanged(boolean running) {
-        recentsRunning = running;
-        if (running) {
-
-            recentsCached = true;
-            main.post(this::cacheForRecents);
-        } else main.postDelayed(() -> {
-            try {
-                ActivityManager.RunningTaskInfo info = taskSurfaces.focusedTask();
-                if (info != null) focusedTaskChanged(info);
-            } catch (ReflectiveOperationException | RuntimeException error) {
-                log.accept("Cannot resolve focused task after recents animation", error);
-            }
-        }, RECENTS_FOCUS_SETTLE_MS);
-    }
-
-    private void cacheForRecents() {
-        if (closed || paused || !recentsCached) return;
-        for (State state : states.values()) {
-            main.removeCallbacks(state.tick);
-            state.cancelRequests();
-            state.restoreNavigationBackground();
-            if (state.effect != null) try { state.effect.pinToTaskCard(); }
-            catch (ReflectiveOperationException | RuntimeException error) { state.report(error); }
-            try { reapply(state.transitions()); }
-            catch (ReflectiveOperationException error) { state.report(error); }
-        }
-    }
-
-    private void focusedTaskChanged(ActivityManager.RunningTaskInfo info) {
-        if (closed || paused || recentsRunning) return;
+        Object candidate = null;
         try {
-            if (taskSurfaces.isOverviewHost(info)) {
-                if (!recentsCached) { recentsCached = true; cacheForRecents(); }
+            candidate = XposedHelpers.getObjectField(displayPolicy, "mNavBarBackgroundWindowCandidate");
+        } catch (Throwable ignored) {}
+        if (candidate == null) candidate = controllingWin;
+        if (candidate == null) return;
+
+        String pkg = safeOwningPackage(candidate);
+        boolean packageSelected = pkg != null && current.packages.contains(pkg);
+        if (!packageSelected) {
+            // Do not immediately tear down another app's cached card overlay when switching
+            // to Launcher/Recents; only tear down if this specific window was previously managed.
+            deactivateWindowIfManaged(candidate);
+            return;
+        }
+
+        WindowManager.LayoutParams attrs = safeLayoutParams(candidate);
+        if (attrs == null) {
+            deactivateWindowIfManaged(candidate);
+            return;
+        }
+        boolean nativeSupportColorPickFill = readSupportColorPickFill(attrs);
+        boolean deviceSupported = isDeviceColorPickSupported();
+        boolean gestureMode = queryGestureMode();
+        boolean handleHidden = queryNavbarHandleHidden();
+        boolean gameMode = queryGameMode(pkg);
+        boolean hasBottomNav = safeBooleanField(displayPolicy, "mHasBottomNavigationBar", true);
+        boolean imeVisible = isImeVisible(displayPolicy);
+        boolean visible = isWindowVisible(candidate);
+        int windowingMode = safeWindowingMode(candidate);
+        boolean navRequestedVisible = isNavBarRequestedVisible(candidate);
+
+        NavBarInset navInset = readNavBarInset(candidate, displayPolicy);
+        Rect winFrame = safeRectCall(candidate, "getFrame");
+        Rect winBounds = safeRectCall(candidate, "getBounds");
+        Rect appBounds = safeAppBounds(candidate);
+
+        boolean eligible = AppNavigationDecision.isEligibleWindow(
+                current.enabled,
+                true,
+                nativeSupportColorPickFill,
+                deviceSupported,
+                gestureMode,
+                handleHidden,
+                gameMode,
+                hasBottomNav,
+                imeVisible,
+                visible,
+                attrs.type,
+                windowingMode,
+                navRequestedVisible,
+                navInset.visible,
+                navInset.height,
+                appBounds,
+                winBounds,
+                winFrame);
+
+        if (!eligible) {
+            deactivateWindowIfManaged(candidate);
+            return;
+        }
+
+        SurfaceControl clientSurface = getClientSurface(candidate);
+        if (clientSurface == null || !clientSurface.isValid()) {
+            deactivateWindowIfManaged(candidate);
+            return;
+        }
+
+        Rect surfaceInsets = readSurfaceInsets(attrs);
+        Rect crop = AppNavigationDecision.computeOverlayCrop(winBounds, winFrame, surfaceInsets, navInset.height);
+        if (crop.isEmpty()) {
+            deactivateWindowIfManaged(candidate);
+            return;
+        }
+
+        SurfaceControl parentCopy;
+        try {
+            parentCopy = copySurfaceCtor.newInstance(clientSurface, "ColorOSMod-NavBgParent");
+        } catch (Throwable error) {
+            log("AppNavigationHooks copy parent surface failed: " + error);
+            deactivateWindowIfManaged(candidate);
+            return;
+        }
+
+        synchronized (activeLock) {
+            activeWindows.put(candidate, Boolean.TRUE);
+        }
+        Handler handler = workerHandler;
+        if (handler == null || closed) {
+            parentCopy.release();
+            return;
+        }
+        final Object targetWin = candidate;
+        final Rect targetCrop = new Rect(crop);
+        handler.post(() -> {
+            if (closed || !isManagedActiveWindow(targetWin)) {
+                parentCopy.release();
                 return;
             }
-            if (!recentsCached) return;
-            recentsCached = false;
-            for (State state : states.values()) {
-                if (state.task != null && state.task.id == info.taskId
-                        && state.task.surface.isValid() && enabled()
-                        && info.topActivity != null && selectedApplications()
-                                .contains(info.topActivity.getPackageName())) {
-                    if (state.effect != null) state.effect.followAppWindow();
-                    if (state.effect != null && state.color != null && !shadeVisible) state.clearNavigationBackground();
-                    else if (state.effect == null) state.color = null;
-                    reapply(state.transitions());
-                } else state.reset();
-                state.scheduleSample();
-            }
-        } catch (ReflectiveOperationException | RuntimeException error) {
-            log.accept("Cannot restore application navigation after recents", error);
-        }
+            applyOverlayOnWorker(targetWin, parentCopy, targetCrop);
+        });
     }
 
-    private final class State {
-        final View view;
-        final Runnable tick = this::tick;
-        volatile boolean attached = true;
-        boolean pending, checkingTask, errorLogged;
-        int lastRejectedTask = -1;
-        boolean captureFailureLogged;
-        Integer color;
-        volatile int generation;
-        volatile long activeCapture;
-        volatile long activeTask;
-        Runnable captureTimeout, taskTimeout;
-        // Retain the native listener until its asynchronous capture completes.
-        Object captureListener;
-        NavigationCaptureCallback captureRequest;
-        ColorOsNavigationEffect effect;
-        long effectVersion;
-        Rect navigationArea;
-        AppNavigationTaskSurface.Target task;
-        Drawable originalBackground;
-        InsetDrawable sampledBackground;
-        ColorDrawable sampledFill;
-        int sampledInset;
-        boolean backgroundCleared;
-        State(View view) { this.view = view; }
-
-        void tick() {
-            if (!attached || paused || closed) return;
-            main.removeCallbacks(tick);
-            if (!enabled()) { reset(); return; }
-            if (recentsCached) return;
-            try {
-                KeyguardManager keyguard = view.getContext().getSystemService(KeyguardManager.class);
-                boolean vertical = view.getClass().getField("mIsVertical").getBoolean(view);
-                int mode = view.getClass().getField("mNavBarMode").getInt(view);
-                android.view.WindowInsets insets = view.getRootWindowInsets();
-                boolean ime = (insets != null && insets.isVisible(android.view.WindowInsets.Type.ime()))
-                        || (navigationHints.getInt(view) & 1) != 0;
-                if (!enabled() || shadeVisible || !view.isShown() || vertical || mode != 2 || ime || view.getDisplay() == null
-                        || (keyguard != null && keyguard.isKeyguardLocked())) {
-                    reset();
-                } else if (!checkingTask) {
-                    Rect area = navigationFrame(view);
-                    if (area.top > 1 && !area.isEmpty()) {
-                        Rect navigation = new Rect(area);
-                        int display = view.getDisplay().getDisplayId(), token = generation;
-                        checkingTask = true;
-                        long taskRequest = ++activeTask;
-                        taskTimeout = () -> { if (!paused && !closed && checkingTask && taskRequest == activeTask && !recentsCached) reset(); };
-                        main.postDelayed(taskTimeout, 750);
-                        worker.post(() -> checkTask(navigation, display, token, taskRequest));
-                    } else reset();
-                }
-            } catch (ReflectiveOperationException | RuntimeException error) { report(error); reset(); }
-            scheduleSample();
-        }
-
-        void scheduleSample() {
-            main.removeCallbacks(tick);
-            if (attached && enabled() && !recentsCached) main.postDelayed(tick, SAMPLE_INTERVAL_MS);
-        }
-
-        void checkTask(Rect navigation, int display, int token, long taskRequest) {
-            if (paused || closed || !attached || token != generation || taskRequest != activeTask || recentsCached) return;
-            try {
-                ActivityManager manager = view.getContext().getSystemService(ActivityManager.class);
-                List<ActivityManager.RunningTaskInfo> tasks = manager == null ? null : manager.getRunningTasks(1);
-                ActivityManager.RunningTaskInfo task = tasks == null || tasks.isEmpty() ? null : tasks.get(0);
-                boolean selected = task != null && task.topActivity != null
-                        && task.getClass().getField("displayId").getInt(task) == display
-                        && selectedApplications().contains(task.topActivity.getPackageName());
-                ColorOsNavigationPolicy policy = selected ? policies.resolve(view.getContext(),
-                        task.topActivity.getPackageName(), task.topActivity.getClassName()) : ColorOsNavigationPolicy.DEFAULT;
-                AppNavigationTaskSurface.Target target = selected ? taskSurfaces.find(task, display, navigation, policy) : null;
-                main.post(() -> {
-                    if (taskRequest != activeTask) { if (target != null) target.close(); return; }
-                    if (taskTimeout != null) main.removeCallbacks(taskTimeout);
-                    taskTimeout = null;
-                    checkingTask = false;
-                    if (paused || closed || !attached || token != generation || !enabled() || recentsCached) { if (target != null) target.close(); return; }
-                    if (target == null) {
-                        if (selected && lastRejectedTask != task.taskId) {
-                            lastRejectedTask = task.taskId;
-                            log.accept("Application navigation: selected task has no eligible surface", null);
-                        }
-                        reset();
-                        return;
-                    }
-                    lastRejectedTask = -1;
-                    boolean adopted = false;
-                    try {
-                        boolean same = taskSurfaces.same(this.task, target);
-                        if (pending) {
-                            if (!same) reset();
-                            return;
-                        }
-                        if (!same) hideBacking();
-                        if (this.task != null) this.task.close();
-                        this.task = target; adopted = true;
-                        startCapture(navigation, token);
-                    } catch (ReflectiveOperationException | RuntimeException error) { report(error); reset(); }
-                    finally { if (!adopted) target.close(); }
-                });
-            } catch (ReflectiveOperationException | RuntimeException error) {
-                report(error); main.post(() -> { if (!paused && !closed && taskRequest == activeTask && !recentsCached) reset(); });
-            }
-        }
-
-        void startCapture(Rect navigation, int token) throws ReflectiveOperationException {
-            if (effect == null) {
-                long effectToken = ++effectVersion;
-                effect = new ColorOsNavigationEffect(classLoader, main, task, navigation, (picked, alpha) -> {
-                    if (paused || closed || !attached || token != generation || effectToken != effectVersion
-                            || !enabled() || shadeVisible || recentsCached) return;
-
-                    color = picked;
-                    if (Color.alpha(picked) > 0 && alpha > 0) clearNavigationBackground();
-                    else restoreNavigationBackground();
-                    try { applyIntensity.invoke(transitions(), Color.luminance(picked) > .5f ? 1f : 0f); }
-                    catch (ReflectiveOperationException error) { report(error); }
-                });
-            }
-            navigationArea = new Rect(navigation);
-            SurfaceControl root = taskSurfaces.copy(task.surface);
-            SurfaceControl exclude;
-            try { exclude = effect == null ? null : effect.sourceCopy(taskSurfaces); }
-            catch (ReflectiveOperationException | RuntimeException error) { root.release(); throw error; }
-            Rect bounds = new Rect(task.bounds);
-            ColorOsNavigationEffect currentEffect = effect;
-            pending = true;
-            long request = ++activeCapture;
-            captureTimeout = () -> {
-                if (!paused && !closed && pending && activeCapture == request && !recentsCached) {
-                    captureFailed("capture timed out");
-                    reset();
-                }
-            };
-            main.postDelayed(captureTimeout, 750);
-            captureWorker.post(() -> sample(navigation, bounds, root, exclude, currentEffect, token, request));
-        }
-
-        void sample(Rect navigation, Rect bounds, SurfaceControl root, SurfaceControl exclude,
-                ColorOsNavigationEffect currentEffect, int token, long request) {
-            NavigationCaptureCallback callback = null;
-            try {
-                if (paused || closed || !attached || token != generation || request != activeCapture || recentsCached) return;
-                Object builder = argsBuilder.newInstance(root);
-                Rect crop = new Rect(0, 0, bounds.width(), bounds.height());
-                if (currentEffect == null) {
-                    // Only the app row immediately above the navigation strip is needed.
-                    crop.top = navigation.top - bounds.top - 1;
-                    if (crop.top < 0 || crop.top >= bounds.height()) {
-                        main.post(() -> { if (request == activeCapture) reset(); });
-                        return;
-                    }
-                    crop.bottom = crop.top + 1;
-                }
-                setCrop.invoke(builder, crop);
-                if (exclude != null) setExcludeLayers.invoke(builder, (Object) new SurfaceControl[]{exclude});
-                callback = new NavigationCaptureCallback((capture, buffer, status) -> worker.post(() -> {
-                    HardwareBuffer allocation = null;
-                    boolean submitted = false;
-                    Integer edgeColor = null;
-                    try {
-                        if (buffer != null) {
-                            allocation = (HardwareBuffer) getHardwareBuffer.invoke(buffer);
-                            if (status == 0 && allocation != null && allocation.getWidth() == bounds.width()
-                                    && allocation.getHeight() == crop.height() && !paused && !closed && attached
-                                    && !Boolean.TRUE.equals(containsSecureLayers.invoke(buffer))
-                                    && token == generation && request == activeCapture && !recentsCached) {
-                                ColorSpace space = (ColorSpace) getColorSpace.invoke(buffer);
-                                if (currentEffect == null) edgeColor = readEdgeColor(allocation, space);
-                                else {
-                                    submitted = currentEffect.submit(allocation, space, navigation, bounds);
-                                    if (submitted) allocation = null;
-                                }
-                            }
-                        }
-                    } catch (ReflectiveOperationException | RuntimeException error) { report(error); }
-                    finally {
-                        if (allocation != null) allocation.close();
-                        captures.remove(capture);
-                    }
-                    Integer picked = edgeColor;
-                    boolean valid = submitted || picked != null;
-                    main.post(() -> {
-                        if (request != activeCapture) return;
-                        if (captureTimeout != null) main.removeCallbacks(captureTimeout);
-                        captureTimeout = null; captureListener = null; captureRequest = null; pending = false;
-                        if (paused || closed || !attached || token != generation || !enabled() || shadeVisible || recentsCached) return;
-                        Rect current;
-                        try { current = navigationFrame(view); }
-                        catch (ReflectiveOperationException error) { report(error); reset(); return; }
-                        if (!valid || !current.equals(navigation)) {
-                            if (!valid) captureFailed("no usable task edge (status " + status + ")");
-                            reset();
-                        } else {
-                            captureFailureLogged = false;
-                            if (picked != null) showSampledBackground(navigation, picked);
-                        }
-                    });
-                }), discardCaptureBuffer(getHardwareBuffer));
-                synchronized (captures) {
-                    if (paused || closed || token != generation || request != activeCapture) { callback.cancel(); return; }
-                    captures.add(callback);
-                    captureRequest = callback;
-                }
-                captureListener = listenerConstructor.newInstance(callback);
-                int status = (Integer) captureLayers.invoke(null, build.invoke(builder), captureListener);
-                if (status != 0) { callback.cancel(); captures.remove(callback); }
-                if (status != 0) main.post(() -> {
-                    if (!paused && !closed && request == activeCapture && !recentsCached) {
-                        captureFailed("capture rejected (status " + status + ")");
-                        reset();
-                    }
-                });
-            } catch (ReflectiveOperationException | RuntimeException error) {
-                if (callback != null) { callback.cancel(); captures.remove(callback); }
-                report(error); main.post(() -> { if (!paused && !closed && request == activeCapture && !recentsCached) reset(); });
-            } finally {
-                root.release();
-                if (exclude != null) exclude.release();
-            }
-        }
-
-        void showSampledBackground(Rect area, int picked) {
-            int[] position = new int[2];
-            view.getLocationOnScreen(position);
-            int top = Math.max(0, area.top - position[1]);
-            if (top >= view.getHeight()) { reset(); return; }
-            if (sampledBackground == null || sampledInset != top || view.getBackground() != sampledBackground) {
-                restoreNavigationBackground();
-                originalBackground = view.getBackground();
-                sampledInset = top;
-                sampledFill = new ColorDrawable(picked);
-                sampledBackground = new InsetDrawable(sampledFill, 0, top, 0, 0);
-                setBackgroundPreservingPadding(sampledBackground);
-            } else sampledFill.setColor(picked);
-            color = picked;
-            try { applyIntensity.invoke(transitions(), Color.luminance(picked) > .5f ? 1f : 0f); }
-            catch (ReflectiveOperationException error) { report(error); }
-        }
-
-        Object transitions() throws ReflectiveOperationException { return view.getClass().getField("mBarTransitions").get(view); }
-        void setBackgroundPreservingPadding(Drawable background) {
-            int start = view.getPaddingStart(), top = view.getPaddingTop();
-            int end = view.getPaddingEnd(), bottom = view.getPaddingBottom();
-            int left = view.getPaddingLeft(), right = view.getPaddingRight();
-            boolean relative = view.isPaddingRelative();
-            view.setBackground(background);
-            if (relative) view.setPaddingRelative(start, top, end, bottom);
-            else view.setPadding(left, top, right, bottom);
-        }
-
-        void clearNavigationBackground() {
-            if (!backgroundCleared) {
-                originalBackground = view.getBackground();
-                backgroundCleared = true;
-                view.setBackground(null);
-            }
-        }
-        void restoreBacking() {
-            effectVersion++;
-            if (effect != null) { effect.close(); effect = null; }
-            navigationArea = null;
-            restoreNavigationBackground();
-        }
-        void restoreNavigationBackground() {
-            if (sampledBackground != null) {
-                if (view.getBackground() == sampledBackground) setBackgroundPreservingPadding(originalBackground);
-                sampledBackground = null;
-                sampledFill = null;
-                originalBackground = null;
-            }
-            if (backgroundCleared) {
-                if (view.getBackground() == null) view.setBackground(originalBackground);
-                originalBackground = null;
-                backgroundCleared = false;
-            }
-        }
-        void cancelRequests() {
-            synchronized (captures) {
-                generation++;
-                activeCapture++;
-                activeTask++;
-                if (captureRequest != null) {
-                    captureRequest.cancel();
-                    captures.remove(captureRequest);
-                    captureRequest = null;
-                }
-            }
-            if (taskTimeout != null) main.removeCallbacks(taskTimeout);
-            taskTimeout = null; checkingTask = false;
-            if (captureTimeout != null) main.removeCallbacks(captureTimeout);
-            captureTimeout = null; captureListener = null; pending = false;
-        }
-        void reset() {
-            cancelRequests();
-            hideBacking();
-            if (task != null) { task.close(); task = null; }
-        }
-        void hideBacking() {
-            restoreBacking();
-            if (color == null) return;
-            color = null;
-            try { reapply(transitions()); }
-            catch (ReflectiveOperationException error) { report(error); }
-        }
-        void close() { attached = false; main.removeCallbacks(tick); reset(); }
-        void captureFailed(String reason) {
-            if (!captureFailureLogged) {
-                captureFailureLogged = true;
-                log.accept("Application navigation: " + reason, null);
-            }
-        }
-        void report(Throwable error) {
-            if (!errorLogged) { errorLogged = true; log.accept("Cannot sample application navigation background in SystemUI", error); }
-        }
-    }
-
-    private static Integer readEdgeColor(HardwareBuffer buffer, ColorSpace space) {
-        Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, space);
-        if (hardware == null) return null;
-        Bitmap readable = null;
+    private static void applyOverlayOnWorker(Object win, SurfaceControl parentCopy, Rect crop) {
         try {
-            readable = hardware.copy(Bitmap.Config.ARGB_8888, false);
-            if (readable == null) return null;
-            int width = readable.getWidth();
-            int[] pixels = new int[width];
-            readable.getPixels(pixels, 0, width, 0, 0, width, 1);
-            return NavigationEdgeColor.pick(pixels);
+            if (!parentCopy.isValid()) return;
+            OverlayEntry entry = overlays.get(win);
+            boolean sameParent = entry != null && entry.parent != null && entry.parent.isValid()
+                    && sameSurface(entry.parent, parentCopy);
+            if (entry != null && sameParent && entry.crop.equals(crop)
+                    && entry.layer != null && entry.layer.isValid()) {
+                return;
+            }
+
+            int width = crop.width();
+            int height = crop.height();
+            if (width <= 0 || height <= 0) {
+                removeOverlayEntryOnWorker(win);
+                return;
+            }
+
+            HardwareBuffer newBuffer = HardwareBuffer.create(width, height,
+                    HardwareBuffer.RGBA_8888, 1, BUFFER_USAGE);
+
+            if (entry == null || entry.layer == null || !entry.layer.isValid() || !sameParent) {
+                removeOverlayEntryOnWorker(win);
+                SurfaceControl layer = null;
+                try {
+                    layer = new SurfaceControl.Builder()
+                            .setName(LAYER_NAME)
+                            .setParent(parentCopy)
+                            .setBufferSize(width, height)
+                            .setOpaque(true)
+                            .build();
+                    try (SurfaceControl.Transaction t = new SurfaceControl.Transaction()) {
+                        setBufferMethod.invoke(t, layer, newBuffer);
+                        setTrustedOverlayMethod.invoke(t, layer, true);
+                        t.setPosition(layer, crop.left, crop.top);
+                        applyPickFillMetadata(t, layer);
+                        t.setVisibility(layer, true);
+                        t.apply();
+                    }
+                    OverlayEntry created = new OverlayEntry(parentCopy, layer, newBuffer, crop);
+                    overlays.put(win, created);
+                    parentCopy = null;
+                    newBuffer = null;
+                    layer = null;
+                } finally {
+                    if (layer != null) removeLayerImmediate(layer);
+                    if (newBuffer != null) newBuffer.close();
+                }
+            } else {
+                HardwareBuffer oldBuffer = entry.buffer;
+                try (SurfaceControl.Transaction t = new SurfaceControl.Transaction()) {
+                    t.reparent(entry.layer, parentCopy);
+                    setBufferMethod.invoke(t, entry.layer, newBuffer);
+                    setBufferSizeMethod.invoke(t, entry.layer, width, height);
+                    t.setPosition(entry.layer, crop.left, crop.top);
+                    applyPickFillMetadata(t, entry.layer);
+                    t.setVisibility(entry.layer, true);
+                    t.apply();
+                } catch (Throwable error) {
+                    newBuffer.close();
+                    throw error;
+                }
+                entry.buffer = newBuffer;
+                entry.crop.set(crop);
+                scheduleCloseBuffer(oldBuffer);
+            }
+        } catch (Throwable error) {
+            log("AppNavigationHooks applyOverlay failed: " + error);
+            removeOverlayEntryOnWorker(win);
         } finally {
-            if (readable != null) readable.recycle();
-            hardware.recycle();
+            if (parentCopy != null) parentCopy.release();
+        }
+    }
+
+    private static void applyPickFillMetadata(SurfaceControl.Transaction t, SurfaceControl layer)
+            throws ReflectiveOperationException {
+        setMetadataMethod.invoke(t, layer, META_FRAME_RATE, DEFAULT_FRAME_RATE);
+        setMetadataMethod.invoke(t, layer, META_FULLSCREEN_VARIANCE, DEFAULT_FULLSCREEN_VARIANCE);
+        setMetadataMethod.invoke(t, layer, META_VARIANCE, DEFAULT_VARIANCE);
+        setMetadataMethod.invoke(t, layer, META_MAX_PICK_LAYERS, DEFAULT_MAX_PICK_LAYERS);
+        setMetadataMethod.invoke(t, layer, META_FORCE_FILL_OVERLAYER, 1);
+        setMetadataMethod.invoke(t, layer, META_FILL_TOP_EXTEND_PX, AppNavigationDecision.CROP_HEIGHT_OFFSET_PX);
+    }
+
+    private static void deactivateWindowIfManaged(Object win) {
+        if (win == null) return;
+        boolean wasActive;
+        synchronized (activeLock) {
+            wasActive = activeWindows.remove(win) != null;
+        }
+        if (wasActive) {
+            postRemoveWindow(win);
+        }
+    }
+
+    private static void deactivateWindow(Object win) {
+        if (win == null) return;
+        synchronized (activeLock) {
+            activeWindows.remove(win);
+        }
+        postRemoveWindow(win);
+    }
+
+    private static void deactivateAllWindows() {
+        synchronized (activeLock) {
+            activeWindows.clear();
+        }
+        Handler handler = workerHandler;
+        if (handler != null) {
+            handler.post(AppNavigationHooks::removeAllOverlaysOnWorker);
+        }
+    }
+
+    private static void pruneDeselectedWindows(Set<String> allowedPackages) {
+        java.util.List<Object> toRemove = new java.util.ArrayList<>();
+        synchronized (activeLock) {
+            Iterator<Object> it = activeWindows.keySet().iterator();
+            while (it.hasNext()) {
+                Object win = it.next();
+                String pkg = safeOwningPackage(win);
+                if (pkg == null || !allowedPackages.contains(pkg)) {
+                    it.remove();
+                    toRemove.add(win);
+                }
+            }
+        }
+        for (Object win : toRemove) {
+            postRemoveWindow(win);
+        }
+    }
+
+    private static void postRemoveWindow(Object win) {
+        Handler handler = workerHandler;
+        if (handler != null) {
+            handler.post(() -> removeOverlayEntryOnWorker(win));
+        }
+    }
+
+    private static void removeOverlayEntryOnWorker(Object win) {
+        OverlayEntry entry = overlays.remove(win);
+        if (entry != null) {
+            disposeEntryOnWorker(entry);
+        }
+    }
+
+    private static void removeAllOverlaysOnWorker() {
+        if (overlays.isEmpty()) return;
+        for (OverlayEntry entry : overlays.values()) {
+            disposeEntryOnWorker(entry);
+        }
+        overlays.clear();
+    }
+
+    private static void disposeEntryOnWorker(OverlayEntry entry) {
+        if (entry.layer != null) {
+            removeLayerImmediate(entry.layer);
+            entry.layer = null;
+        }
+        if (entry.parent != null) {
+            entry.parent.release();
+            entry.parent = null;
+        }
+        HardwareBuffer buffer = entry.buffer;
+        entry.buffer = null;
+        scheduleCloseBuffer(buffer);
+    }
+
+    private static void removeLayerImmediate(SurfaceControl layer) {
+        try {
+            if (layer.isValid()) {
+                try (SurfaceControl.Transaction t = new SurfaceControl.Transaction()) {
+                    t.reparent(layer, null).apply();
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            try {
+                layer.release();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void scheduleCloseBuffer(HardwareBuffer buffer) {
+        if (buffer == null) return;
+        Handler handler = workerHandler;
+        if (handler == null || closed) {
+            safeCloseBuffer(buffer);
+        } else {
+            handler.postDelayed(() -> safeCloseBuffer(buffer), BUFFER_CLOSE_DELAY_MS);
+        }
+    }
+
+    private static void safeCloseBuffer(HardwareBuffer buffer) {
+        try {
+            buffer.close();
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean sameSurface(SurfaceControl a, SurfaceControl b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        try {
+            return Boolean.TRUE.equals(isSameSurfaceMethod.invoke(a, b));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static SurfaceControl getClientSurface(Object win) {
+        if (win == null) return null;
+        try {
+            Object sc = XposedHelpers.callMethod(win, "getClientViewRootSurface");
+            if (sc instanceof SurfaceControl surface && surface.isValid()) {
+                return surface;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            Object animator = XposedHelpers.getObjectField(win, "mWinAnimator");
+            if (animator != null) {
+                Object sc = XposedHelpers.getObjectField(animator, "mSurfaceControl");
+                if (sc instanceof SurfaceControl surface && surface.isValid()) {
+                    return surface;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static String safeOwningPackage(Object win) {
+        try {
+            return (String) XposedHelpers.callMethod(win, "getOwningPackage");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static WindowManager.LayoutParams safeLayoutParams(Object win) {
+        try {
+            Object attrs = XposedHelpers.getObjectField(win, "mAttrs");
+            return attrs instanceof WindowManager.LayoutParams lp ? lp : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean readSupportColorPickFill(WindowManager.LayoutParams attrs) {
+        try {
+            return XposedHelpers.getBooleanField(attrs, "supportColorPickFill");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static Rect readSurfaceInsets(WindowManager.LayoutParams attrs) {
+        try {
+            Object obj = XposedHelpers.getObjectField(attrs, "surfaceInsets");
+            return obj instanceof Rect r ? r : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isDeviceColorPickSupported() {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            return Boolean.TRUE.equals(XposedHelpers.callStaticMethod(
+                    sp, "getBoolean", "persist.oplus.systemui.navbar_pick_color", false));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean queryGestureMode() {
+        try {
+            if (getNavBarBgInstance == null || isGestureModeMethod == null) return false;
+            Object inst = getNavBarBgInstance.invoke(null);
+            return inst != null && Boolean.TRUE.equals(isGestureModeMethod.invoke(inst));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean queryNavbarHandleHidden() {
+        try {
+            if (getNavBarBgInstance == null || isNavbarHandleHideMethod == null) return false;
+            Object inst = getNavBarBgInstance.invoke(null);
+            return inst != null && Boolean.TRUE.equals(isNavbarHandleHideMethod.invoke(inst));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean queryGameMode(String pkg) {
+        try {
+            if (getNavBarBgInstance == null || isGameModeMethod == null) return false;
+            Object inst = getNavBarBgInstance.invoke(null);
+            return inst != null && Boolean.TRUE.equals(isGameModeMethod.invoke(inst, pkg));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean safeBooleanField(Object target, String field, boolean fallback) {
+        try {
+            return XposedHelpers.getBooleanField(target, field);
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    private static boolean isImeVisible(Object displayPolicy) {
+        try {
+            Object dc = XposedHelpers.getObjectField(displayPolicy, "mDisplayContent");
+            if (dc == null) return false;
+            Object ime = XposedHelpers.callMethod(dc, "getImeWindow");
+            return ime != null && Boolean.TRUE.equals(XposedHelpers.callMethod(ime, "isVisible"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isWindowVisible(Object win) {
+        try {
+            boolean visible = Boolean.TRUE.equals(XposedHelpers.callMethod(win, "isVisible"));
+            int viewVis = XposedHelpers.getIntField(win, "mViewVisibility");
+            return visible && viewVis == View.VISIBLE;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static int safeWindowingMode(Object win) {
+        try {
+            return ((Number) XposedHelpers.callMethod(win, "getWindowingMode")).intValue();
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static boolean isNavBarRequestedVisible(Object win) {
+        if (Build.VERSION.SDK_INT < 30) return false;
+        try {
+            return Boolean.TRUE.equals(XposedHelpers.callMethod(
+                    win, "isRequestedVisible", WindowInsets.Type.navigationBars()));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static Rect safeRectCall(Object target, String method) {
+        try {
+            Object obj = XposedHelpers.callMethod(target, method);
+            return obj instanceof Rect r ? new Rect(r) : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Rect safeAppBounds(Object win) {
+        try {
+            Object cfg = XposedHelpers.callMethod(win, "getConfiguration");
+            if (!(cfg instanceof Configuration)) return null;
+            Object winCfg = XposedHelpers.getObjectField(cfg, "windowConfiguration");
+            if (winCfg == null) return null;
+            Object bounds = XposedHelpers.callMethod(winCfg, "getAppBounds");
+            return bounds instanceof Rect r ? new Rect(r) : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static NavBarInset readNavBarInset(Object win, Object displayPolicy) {
+        if (Build.VERSION.SDK_INT < 30) return NavBarInset.HIDDEN;
+        int navType = WindowInsets.Type.navigationBars();
+        try {
+            Object state = XposedHelpers.callMethod(win, "getInsetsState");
+            NavBarInset inset = extractNavBarInset(state, navType);
+            if (inset.height > 0) return inset;
+        } catch (Throwable ignored) {}
+        try {
+            Object dc = XposedHelpers.getObjectField(displayPolicy, "mDisplayContent");
+            if (dc != null) {
+                Object controller = XposedHelpers.callMethod(dc, "getInsetsStateController");
+                Object rawState = XposedHelpers.callMethod(controller, "getRawInsetsState");
+                return extractNavBarInset(rawState, navType);
+            }
+        } catch (Throwable ignored) {}
+        return NavBarInset.HIDDEN;
+    }
+
+    private static NavBarInset extractNavBarInset(Object insetsState, int navType) {
+        if (insetsState == null) return NavBarInset.HIDDEN;
+        try {
+            int count = ((Number) XposedHelpers.callMethod(insetsState, "sourceSize")).intValue();
+            int bestHeight = 0;
+            boolean visible = false;
+            for (int i = count - 1; i >= 0; i--) {
+                Object source = XposedHelpers.callMethod(insetsState, "sourceAt", i);
+                if (source == null) continue;
+                int type = ((Number) XposedHelpers.callMethod(source, "getType")).intValue();
+                if (type != navType) continue;
+                boolean srcVisible = Boolean.TRUE.equals(XposedHelpers.callMethod(source, "isVisible"));
+                Object frameObj = XposedHelpers.callMethod(source, "getFrame");
+                int h = frameObj instanceof Rect r ? r.height() : 0;
+                if (srcVisible && h > bestHeight) {
+                    visible = true;
+                    bestHeight = h;
+                }
+            }
+            return visible && bestHeight > 0 ? new NavBarInset(true, bestHeight) : NavBarInset.HIDDEN;
+        } catch (Throwable ignored) {
+            return NavBarInset.HIDDEN;
+        }
+    }
+
+    private static final class NavBarInset {
+        static final NavBarInset HIDDEN = new NavBarInset(false, 0);
+        final boolean visible;
+        final int height;
+
+        NavBarInset(boolean visible, int height) {
+            this.visible = visible;
+            this.height = height;
+        }
+    }
+
+    private static final class OverlayEntry {
+        SurfaceControl parent;
+        SurfaceControl layer;
+        HardwareBuffer buffer;
+        final Rect crop;
+
+        OverlayEntry(SurfaceControl parent, SurfaceControl layer, HardwareBuffer buffer, Rect crop) {
+            this.parent = parent;
+            this.layer = layer;
+            this.buffer = buffer;
+            this.crop = new Rect(crop);
+        }
+    }
+
+    private static final class Settings {
+        final boolean enabled;
+        final Set<String> packages;
+
+        Settings(boolean enabled, Set<String> packages) {
+            this.enabled = enabled;
+            this.packages = packages;
         }
     }
 }

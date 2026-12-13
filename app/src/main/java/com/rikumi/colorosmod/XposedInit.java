@@ -548,6 +548,7 @@ public class XposedInit extends XposedModule {
         if (sIsSystemServer) {
             com.rikumi.colorosmod.hooks.RecentFreeformHistoryHooks.onSettingsSnapshotPublished(all);
             com.rikumi.colorosmod.hooks.WifiBssidHooks.refresh();
+            com.rikumi.colorosmod.hooks.AppNavigationHooks.onSettingsChanged();
         }
         if ("com.android.settings".equals(sHookedPackageName)) {
             SettingsHooks.onSettingsSnapshotPublished();
@@ -558,7 +559,6 @@ public class XposedInit extends XposedModule {
         if ("com.android.systemui".equals(sHookedPackageName)) {
             com.rikumi.colorosmod.hooks.FingerprintRingHooks.refresh();
             GestureHooks.onGestureTouchSettingsChanged();
-            com.rikumi.colorosmod.hooks.AppNavigationHooks.onSettingsChanged();
             QsHooks.onCornerRadiusSettingsChanged();
             QsHooks.onBackgroundSettingsChanged();
             com.rikumi.colorosmod.hooks.SliderActiveCornersHooks.refresh();
@@ -735,10 +735,6 @@ public class XposedInit extends XposedModule {
     private static boolean preflightProcessResources() {
         if (sIsSystemServer) return SystemServerHooks.canHotReload();
         if ("com.android.systemui".equals(sHookedPackageName)) {
-            if (!com.rikumi.colorosmod.hooks.AppNavigationHooks.prepareHotReload()) {
-                log("hot reload preflight rejected: navigation workers");
-                return false;
-            }
             if (!AncTileHooks.canHotReload()) {
                 log("hot reload preflight rejected: ANC worker/listeners");
                 return false;
@@ -761,7 +757,6 @@ public class XposedInit extends XposedModule {
 
     private static void cancelProcessPreflight() {
         if ("com.android.systemui".equals(sHookedPackageName)) {
-            com.rikumi.colorosmod.hooks.AppNavigationHooks.cancelHotReload();
             StatusBarLyricHooks.cancelHotReloadPreflight();
             AncTileHooks.cancelHotReloadPreflight();
         } else if ("com.android.launcher".equals(sHookedPackageName)) {
@@ -940,7 +935,6 @@ public class XposedInit extends XposedModule {
             state[15] = StatusBarExtrasHooks.captureHotReloadHosts();
             state[16] = MergedRadiantHooks.captureHotReloadHosts();
             state[17] = MergedSettingsRotationHooks.capture();
-            state[18] = com.rikumi.colorosmod.hooks.AppNavigationHooks.captureHosts();
             state[19] = com.rikumi.colorosmod.hooks.NativeFontHooks.captureHotReloadState();
             // Bootstrap String/Integer values only; do not carry old callbacks or caches.
             state[20] = sSettingsLoaded ? new java.util.HashMap<>(sSnapshot) : null;
@@ -1044,6 +1038,7 @@ public class XposedInit extends XposedModule {
             SystemServerHooks.hookFloatWindowSizeLimits(systemServerLpparam());
             SystemServerHooks.hookFloatWindowCount(systemServerLpparam());
             SystemServerHooks.hookRecentsSwipeUpKillSystemServer(systemServerLpparam());
+            com.rikumi.colorosmod.hooks.AppNavigationHooks.hookSystemServer(sSystemServerClassLoader);
             com.rikumi.colorosmod.hooks.RecentFreeformHistoryHooks.hook(systemServerLpparam());
             SystemServerHooks.hookStatusBarThirdPartyOverlayEvents(systemServerLpparam());
             SystemServerHooks.hookCompactCanvasCaptionInsets(systemServerLpparam());
@@ -1070,7 +1065,6 @@ public class XposedInit extends XposedModule {
         try {
             if (savedState instanceof Object[]) {
                 final Object[] state = (Object[]) savedState;
-                if (state.length > 18) com.rikumi.colorosmod.hooks.AppNavigationHooks.restoreHosts(state[18]);
                 // These restorers only replace Java references and do not touch host Views.
                 try {
                     if (state.length > 1) NotificationHooks.restoreHotReloadHost(state[1]);
@@ -1363,6 +1357,7 @@ public class XposedInit extends XposedModule {
             SystemServerHooks.hookFloatWindowCount(lpparam);
             // system_server: 多任务上划彻底结束进程, 配合 LauncherHooks 的 removeTask 补调
             SystemServerHooks.hookRecentsSwipeUpKillSystemServer(lpparam);
+            com.rikumi.colorosmod.hooks.AppNavigationHooks.hookSystemServer(lpparam.classLoader);
             com.rikumi.colorosmod.hooks.RecentFreeformHistoryHooks.hook(lpparam);
             // system_server: 第三方悬浮窗变化事件, 供状态栏歌词避让功能按事件刷新窗口信息。
             SystemServerHooks.hookStatusBarThirdPartyOverlayEvents(lpparam);
