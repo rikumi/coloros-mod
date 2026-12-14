@@ -15,6 +15,7 @@ import com.rikumi.colorosmod.xposed.XposedBridge;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.rikumi.colorosmod.XposedInit.log;
 import static com.rikumi.colorosmod.XposedInit.readBool;
@@ -22,6 +23,10 @@ import static com.rikumi.colorosmod.XposedInit.readBool;
 /** Keeps the application's original system resources instead of its private density override. */
 public final class AppDensityHooks {
     private static final String KEY = "system_apps_follow_system_dpi";
+    private static final AtomicBoolean sHealthHooked = new AtomicBoolean();
+    private static final AtomicBoolean sWalletHooked = new AtomicBoolean();
+    private static final AtomicBoolean sGalleryHooked = new AtomicBoolean();
+    private static final ThreadLocal<Integer> sWalletCompatResDepth = new ThreadLocal<>();
 
     private AppDensityHooks() {}
 
@@ -36,10 +41,10 @@ public final class AppDensityHooks {
                 if (method.getReturnType() == void.class
                         && (Arrays.equals(args, new Class<?>[]{Context.class})
                         || Arrays.equals(args, new Class<?>[]{Context.class, int.class}))) {
-                    override(method, key, null, -1);
+                    override(method, key, null, -1, null, null);
                 } else if (method.getReturnType() == boolean.class
                         && Arrays.equals(args, new Class<?>[]{Context.class})) {
-                    override(method, key, false, -1);
+                    override(method, key, false, -1, null, null);
                 }
             }
         } catch (Throwable error) { log("Store density adapter: " + error); }
@@ -60,7 +65,7 @@ public final class AppDensityHooks {
                 Class<?> type = Class.forName(name, false, loader);
                 if (name.equals("com.nearme.module.app.BaseApplication")
                         || name.equals("com.nearme.module.ui.activity.BaseActivity")) {
-                    override(type.getDeclaredMethod("isNeedAdaptScreen"), key, false, -1);
+                    override(type.getDeclaredMethod("isNeedAdaptScreen"), key, false, -1, null, null);
                 }
                 deoptimize(type);
             } catch (Throwable error) { log("Store density " + name + ": " + error); }
@@ -68,7 +73,10 @@ public final class AppDensityHooks {
     }
 
     public static void hookHealth(ClassLoader loader) {
+        if (loader == null || sHealthHooked.get()) return;
         String key = KEY;
+        AtomicBoolean applied = new AtomicBoolean();
+        int hookedCount = 0;
         try {
             Class<?> activity = Class.forName("com.heytap.health.base.base.BaseActivity", false, loader);
             Class<?> adapter = Class.forName("com.heytap.health.base.ui.p", false, loader);
@@ -78,13 +86,33 @@ public final class AppDensityHooks {
                 // Both getResources/configDensity and the multi-window scaling path use this gate.
                 if (method.getReturnType() == boolean.class && Arrays.equals(args,
                         new Class<?>[]{int.class, Configuration.class, activity, int.class})) {
-                    override(method, key, false, -1);
+                    override(method, key, false, -1, applied, "health DPI fix applied");
+                    hookedCount++;
                 } else if (method.getReturnType() == int.class && Arrays.equals(args,
                         new Class<?>[]{int.class, int.class, int.class})) {
                     // onConfigurationChanged must retain the incoming density as well.
-                    override(method, key, null, 1);
+                    override(method, key, null, 1, applied, "health DPI fix applied");
+                    hookedCount++;
+                } else if (method.getReturnType() == void.class && Arrays.equals(args,
+                        new Class<?>[]{Resources.class, Configuration.class})) {
+                    // Prevent direct Resources/DisplayMetrics mutation even if another caller invokes it.
+                    override(method, key, null, -1, applied, "health DPI fix applied");
+                    hookedCount++;
                 }
             }
+            try {
+                Class<?> dpiControl = Class.forName("com.heytap.health.base.base.a", false, loader);
+                Method disable = dpiControl.getDeclaredMethod("isDisableDisplayDpiChange");
+                override(disable, key, false, -1, applied, "health DPI fix applied");
+                hookedCount++;
+            } catch (Throwable error) { log("Health dpiControl hook: " + error); }
+            try {
+                Method shouldRecreate = activity.getDeclaredMethod("Z5", int.class);
+                if (shouldRecreate.getReturnType() == boolean.class) {
+                    override(shouldRecreate, key, false, -1, applied, "health DPI fix applied");
+                    hookedCount++;
+                }
+            } catch (Throwable ignored) {}
             deoptimize(activity);
             for (String name : new String[]{"com.heytap.health.base.base.a",
                     "com.heytap.health.oobe.LaunchActivity",
@@ -92,6 +120,10 @@ public final class AppDensityHooks {
                     "com.heytap.health.sleep.SleepHistoryActivity"}) {
                 try { deoptimize(Class.forName(name, false, loader)); }
                 catch (Throwable error) { log("Health density caller " + name + ": " + error); }
+            }
+            if (hookedCount > 0) {
+                sHealthHooked.set(true);
+                log("HOOK OK health DPI adapters=" + hookedCount);
             }
         } catch (Throwable error) { log("Health density adapter: " + error); }
     }
@@ -161,70 +193,134 @@ public final class AppDensityHooks {
     }
 
     public static void hookWallet(ClassLoader loader) {
-        java.util.concurrent.atomic.AtomicBoolean applied = new java.util.concurrent.atomic.AtomicBoolean();
+        if (loader == null || sWalletHooked.get()) return;
+        AtomicBoolean applied = new AtomicBoolean();
+        int hookedCount = 0;
         try {
             Class<?> autoSize = Class.forName("me.jessyan.autosize.AutoSize", false, loader);
             Method adapt = autoSize.getDeclaredMethod("autoConvertDensity",
                     android.app.Activity.class, float.class, boolean.class);
-            XposedBridge.hookMethod(adapt, new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    android.app.Activity activity = (android.app.Activity) param.args[0];
-                    if (readBool(KEY, false, activity)) {
-                        if (applied.compareAndSet(false, true)) log("wallet DPI fix applied");
-                        param.setResult(null);
-                    }
-                }
-            });
-            int setterCount = 0;
+            override(adapt, KEY, null, -1, applied, "wallet DPI fix applied");
+            hookedCount++;
             for (Method method : autoSize.getDeclaredMethods()) {
                 Class<?>[] args = method.getParameterTypes();
                 if (!Modifier.isStatic(method.getModifiers()) || method.getReturnType() != void.class
                         || !method.getName().equals("setDensity") || args.length != 5
                         || !android.app.Activity.class.isAssignableFrom(args[0])) continue;
-                XposedBridge.hookMethod(method, new XC_MethodHook() {
-                    @Override protected void beforeHookedMethod(MethodHookParam param) {
-                        android.app.Activity activity = (android.app.Activity) param.args[0];
-                        if (readBool(KEY, false, activity)) param.setResult(null);
-                    }
-                });
-                setterCount++;
+                override(method, KEY, null, -1, applied, "wallet DPI fix applied");
+                hookedCount++;
             }
-            if (setterCount == 0) throw new NoSuchMethodException("AutoSize.setDensity(Activity,...)");
             Class<?> callbacks = Class.forName(
                     "me.jessyan.autosize.ActivityLifecycleCallbacksImpl", false, loader);
             for (String name : new String[]{"onActivityCreated", "onActivityStarted"}) {
                 Method method = name.equals("onActivityCreated")
                         ? callbacks.getDeclaredMethod(name, android.app.Activity.class, android.os.Bundle.class)
                         : callbacks.getDeclaredMethod(name, android.app.Activity.class);
+                override(method, KEY, null, -1, applied, "wallet DPI fix applied");
+                hookedCount++;
+            }
+        } catch (Throwable error) { log("Wallet AutoSize adapter: " + error); }
+
+        try {
+            // BaseActivity#screenAutoSize, BaseCompatActivity#getResources and payment pages call
+            // AutoSizeCompat directly, bypassing AutoSize(Activity).
+            Class<?> autoSizeCompat = Class.forName("me.jessyan.autosize.AutoSizeCompat", false, loader);
+            Method compatAdapt = autoSizeCompat.getDeclaredMethod(
+                    "autoConvertDensity", Resources.class, float.class, boolean.class);
+            override(compatAdapt, KEY, null, -1, applied, "wallet DPI fix applied");
+            hookedCount++;
+            for (Method method : autoSizeCompat.getDeclaredMethods()) {
+                if (!Modifier.isStatic(method.getModifiers()) || method.getReturnType() != void.class
+                        || !method.getName().equals("setDensity") || method.getParameterTypes().length != 5) {
+                    continue;
+                }
+                override(method, KEY, null, -1, applied, "wallet DPI fix applied");
+                hookedCount++;
+            }
+        } catch (Throwable error) { log("Wallet AutoSizeCompat adapter: " + error); }
+
+        try {
+            // Also block BaseActivity#screenAutoSize fallback that resets densityDpi to DENSITY_DEVICE_STABLE.
+            Class<?> baseActivity = Class.forName("com.nearme.common.lib.BaseActivity", false, loader);
+            Method screenAutoSize = baseActivity.getDeclaredMethod("screenAutoSize");
+            override(screenAutoSize, KEY, null, -1, applied, "wallet DPI fix applied");
+            hookedCount++;
+            try {
+                XposedBridge.deoptimize(baseActivity.getDeclaredMethod("getResources"));
+            } catch (Throwable ignored) {}
+        } catch (Throwable error) { log("Wallet BaseActivity.screenAutoSize: " + error); }
+
+        try {
+            // Guard BaseCompatActivity#getResources fallback when AutoSize is not initialized (e.g. large screens).
+            Class<?> compatActivity = Class.forName("com.finshell.baseui.base.BaseCompatActivity", false, loader);
+            Method compatGetResources = compatActivity.getDeclaredMethod("getResources");
+            XposedBridge.hookMethod(compatGetResources, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    Integer depth = sWalletCompatResDepth.get();
+                    sWalletCompatResDepth.set(depth == null ? 1 : depth + 1);
+                }
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    Integer depth = sWalletCompatResDepth.get();
+                    if (depth == null || depth <= 1) sWalletCompatResDepth.remove();
+                    else sWalletCompatResDepth.set(depth - 1);
+                }
+            });
+            for (Method method : Resources.class.getDeclaredMethods()) {
+                if (!method.getName().equals("updateConfiguration") || method.getParameterTypes().length != 2
+                        || method.getParameterTypes()[0] != Configuration.class
+                        || method.getParameterTypes()[1] != DisplayMetrics.class) continue;
                 XposedBridge.hookMethod(method, new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam param) {
-                        android.app.Activity activity = (android.app.Activity) param.args[0];
-                        if (readBool(KEY, false, activity)) param.setResult(null);
+                        Integer depth = sWalletCompatResDepth.get();
+                        if (depth == null || depth <= 0) return;
+                        if (!readBool(KEY, false, XposedInit.currentApplication())) return;
+                        if (param.args[0] instanceof Configuration && param.args[1] instanceof DisplayMetrics) {
+                            Configuration config = (Configuration) param.args[0];
+                            DisplayMetrics metrics = (DisplayMetrics) param.args[1];
+                            if (metrics.densityDpi > 0) config.densityDpi = metrics.densityDpi;
+                        }
+                        if (applied.compareAndSet(false, true)) log("wallet DPI fix applied");
+                        param.setResult(null);
                     }
                 });
             }
-            hookConfigurationDensity(loader, "wallet");
-            log("HOOK OK wallet DPI AutoSize entry and setters=" + setterCount);
-        } catch (Throwable error) { log("Wallet density adapter: " + error); }
+            hookedCount++;
+        } catch (Throwable error) { log("Wallet BaseCompatActivity guard: " + error); }
+
+        if (hookedCount > 0) {
+            sWalletHooked.set(true);
+            log("HOOK OK wallet DPI adapters=" + hookedCount);
+        }
     }
 
     public static void hookGallery(ClassLoader loader) {
-        java.util.concurrent.atomic.AtomicBoolean applied = new java.util.concurrent.atomic.AtomicBoolean();
+        if (loader == null || sGalleryHooked.get()) return;
+        AtomicBoolean applied = new AtomicBoolean();
+        int hookedCount = 0;
         try {
             Class<?> base = Class.forName("com.oplus.gallery.basebiz.uikit.activity.BaseActivity", false, loader);
-            Method adjust = base.getDeclaredMethod("r0", Context.class);
-            XposedBridge.hookMethod(adjust, new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    Context context = (Context) param.args[0];
-                    if (context != null && readBool(KEY, false, context)) {
-                        if (applied.compareAndSet(false, true)) log("gallery DPI fix applied");
-                        param.setResult(context);
+            Method adjust = findGalleryAdjustContextMethod(base);
+            if (adjust != null) {
+                XposedBridge.hookMethod(adjust, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        Context context = (Context) param.args[0];
+                        if (context != null && readBool(KEY, false, context)) {
+                            if (applied.compareAndSet(false, true)) log("gallery DPI fix applied");
+                            param.setResult(context);
+                        }
                     }
+                });
+                hookedCount++;
+            }
+            // Deoptimize callers so ART cannot retain inlined density adaptation in attachBaseContext,
+            // onResume, or onConfigurationChanged.
+            for (Method method : base.getDeclaredMethods()) {
+                String name = method.getName();
+                if ("attachBaseContext".equals(name) || "onResume".equals(name)
+                        || "onConfigurationChanged".equals(name)) {
+                    XposedBridge.deoptimize(method);
                 }
-            });
-            // r0 is called directly from this method during attachBaseContext; deoptimize
-            // only that callsite so ART cannot retain an inlined density adaptation.
-            XposedBridge.deoptimize(base.getDeclaredMethod("attachBaseContext", Context.class));
+            }
             XposedBridge.hookMethod(base.getDeclaredMethod("attachBaseContext", Context.class),
                     new XC_MethodHook() {
                         @Override protected void afterHookedMethod(MethodHookParam param) {
@@ -236,60 +332,44 @@ public final class AppDensityHooks {
                             }
                         }
                     });
-            hookConfigurationDensity(loader, "gallery");
-            log("HOOK OK gallery DPI BaseActivity.r0");
-        } catch (Throwable error) { log("Gallery density adapter: " + error); }
+        } catch (Throwable error) { log("Gallery BaseActivity density adapter: " + error); }
+
+        try {
+            // DensityUtils.kt (com.oplus.aiunit.vision.fpf): onResume/onConfigurationChanged and several
+            // fragments overwrite resources.getConfiguration().densityDpi via e(Resources, boolean, boolean)
+            // and d(Configuration, int).
+            Class<?> densityUtils = Class.forName("com.oplus.aiunit.vision.fpf", false, loader);
+            for (Method method : densityUtils.getDeclaredMethods()) {
+                if (!Modifier.isStatic(method.getModifiers()) || method.getReturnType() != void.class) continue;
+                Class<?>[] args = method.getParameterTypes();
+                if (Arrays.equals(args, new Class<?>[]{Resources.class, boolean.class, boolean.class})
+                        || Arrays.equals(args, new Class<?>[]{Configuration.class, int.class})) {
+                    override(method, KEY, null, -1, applied, "gallery DPI fix applied");
+                    hookedCount++;
+                }
+            }
+        } catch (Throwable error) { log("Gallery DensityUtils adapter: " + error); }
+
+        if (hookedCount > 0) {
+            sGalleryHooked.set(true);
+            log("HOOK OK gallery DPI adapters=" + hookedCount);
+        }
     }
 
-    /**
-     * These apps install a private density override into Context/Configuration very early,
-     * before their Activity adapters run. Normalize every app-created configuration context
-     * and resource update to the current display density while the opt-in setting is enabled.
-     */
-    private static void hookConfigurationDensity(ClassLoader loader, String app) {
+    private static Method findGalleryAdjustContextMethod(Class<?> base) {
         try {
-            String packageName = app.equals("wallet") ? "com.finshell.wallet" : "com.coloros.gallery3d";
-            java.util.concurrent.atomic.AtomicBoolean applied = new java.util.concurrent.atomic.AtomicBoolean();
-            for (Method method : Resources.class.getDeclaredMethods()) {
-                if (!method.getName().equals("updateConfiguration") || method.getParameterTypes().length != 2
-                        || method.getParameterTypes()[0] != Configuration.class
-                        || method.getParameterTypes()[1] != DisplayMetrics.class) continue;
-                XposedBridge.hookMethod(method, new XC_MethodHook() {
-                    @Override protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!packageName.equals(XposedInit.currentProcessName())) return;
-                        Context context = XposedInit.currentApplication();
-                        if (context != null && !readBool(KEY, false, context)) return;
-                        if (context == null && !readBool(KEY, false)) return;
-                        DisplayMetrics systemMetrics = Resources.getSystem().getDisplayMetrics();
-                        Configuration systemConfig = Resources.getSystem().getConfiguration();
-                        if (param.args[0] instanceof Configuration) {
-                            Configuration incoming = new Configuration((Configuration) param.args[0]);
-                            incoming.densityDpi = systemConfig.densityDpi;
-                            param.args[0] = incoming;
-                        }
-                        if (param.args[1] instanceof DisplayMetrics) {
-                            DisplayMetrics incoming = new DisplayMetrics();
-                            incoming.setTo(systemMetrics);
-                            param.args[1] = incoming;
-                        }
-                        if (applied.compareAndSet(false, true))
-                            log(app + " DPI system density restored at Resources.updateConfiguration");
-                    }
-                });
+            Method exact = base.getDeclaredMethod("r0", Context.class);
+            if (exact.getReturnType() == Context.class) return exact;
+        } catch (NoSuchMethodException ignored) {}
+        for (Method method : base.getDeclaredMethods()) {
+            if (method.isBridge() || method.isSynthetic()) continue;
+            if (Modifier.isStatic(method.getModifiers())) continue;
+            if (method.getReturnType() == Context.class
+                    && Arrays.equals(method.getParameterTypes(), new Class<?>[]{Context.class})) {
+                return method;
             }
-            Method create = Context.class.getDeclaredMethod("createConfigurationContext", Configuration.class);
-            XposedBridge.hookMethod(create, new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    Context context = (Context) param.thisObject;
-                    if (context == null || !packageName.equals(context.getPackageName())
-                            || !readBool(KEY, false, context) || !(param.args[0] instanceof Configuration)) return;
-                    Configuration incoming = new Configuration((Configuration) param.args[0]);
-                    incoming.densityDpi = Resources.getSystem().getConfiguration().densityDpi;
-                    param.args[0] = incoming;
-                }
-            });
-            log("HOOK OK " + app + " DPI system configuration adapters");
-        } catch (Throwable error) { log(app + " DPI configuration hook: " + error); }
+        }
+        return null;
     }
 
     private static boolean isWrappedInstance(Context context, Class<?> type) {
@@ -318,16 +398,26 @@ public final class AppDensityHooks {
         }
     }
 
-    private static void override(Method method, String key, Object result, int resultArgument) {
+    private static Context findContext(XC_MethodHook.MethodHookParam param) {
+        if (param.thisObject instanceof Context) {
+            return (Context) param.thisObject;
+        }
+        if (param.args != null) {
+            for (Object arg : param.args) {
+                if (arg instanceof Context) return (Context) arg;
+            }
+        }
+        return null;
+    }
+
+    private static void override(Method method, String key, Object result, int resultArgument,
+            AtomicBoolean applied, String appliedMessage) {
         XposedBridge.hookMethod(method, new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
-                Context context = null;
-                if (param.args.length > 0 && param.args[0] instanceof Context) {
-                    context = (Context) param.args[0];
-                } else if (param.thisObject instanceof Context) {
-                    context = (Context) param.thisObject;
-                }
-                if (readBool(key, false, context)) {
+                if (readBool(key, false, findContext(param))) {
+                    if (applied != null && appliedMessage != null && applied.compareAndSet(false, true)) {
+                        log(appliedMessage);
+                    }
                     param.setResult(resultArgument >= 0 ? param.args[resultArgument] : result);
                 }
             }
