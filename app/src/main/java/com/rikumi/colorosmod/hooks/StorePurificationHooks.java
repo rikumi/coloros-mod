@@ -1,16 +1,19 @@
 package com.rikumi.colorosmod.hooks;
 
+import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.net.Uri;
 import android.os.Bundle;
-import android.view.ViewGroup;
-import android.app.Activity;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
+import android.view.ViewGroup;
 import com.rikumi.colorosmod.xposed.XC_LoadPackage;
 import com.rikumi.colorosmod.xposed.XC_MethodHook;
 import com.rikumi.colorosmod.xposed.XposedBridge;
 import com.rikumi.colorosmod.xposed.XposedHelpers;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -27,14 +30,46 @@ public final class StorePurificationHooks {
     private static final String VISIBLE_TABS = "colorosmod.store.visibleTabs";
     private static final String SOFTWARE_MODE = "colorosmod.store.emptySoftware";
     private static final String SOFTWARE = PAGE + "main.app.AppGroupFragment";
+    private static final long INITIAL_SETTINGS_WAIT_MS = 500L;
     private static boolean attempted;
     private static boolean attachHooked;
+    private static volatile boolean initialSettingsAwaited;
+    private static volatile boolean tabsServedBeforeSettingsLoaded;
+    private static WeakReference<Activity> mainTabActivity = new WeakReference<>(null);
     private static final java.util.Set<Method> navigationMethods = new java.util.HashSet<>();
 
     private StorePurificationHooks() {}
-    // Hook callbacks may execute on the store's main thread. Never wait for settings IPC here;
-    // the snapshot is started as soon as Application.attach provides a Context.
+    // Hook callbacks may execute on the store's main thread. Never wait unboundedly for settings IPC;
+    // the snapshot is triggered immediately on Application.attach with a bounded first-load wait for tabs.
     private static boolean enabled(String option) { return readBoolCached("store_" + option, false); }
+
+    private static void ensureSettingsReadyForTabs() {
+        if (isSettingsLoaded()) return;
+        if (!initialSettingsAwaited) {
+            initialSettingsAwaited = true;
+            if (awaitInitialSettings(INITIAL_SETTINGS_WAIT_MS)) return;
+        }
+        if (!isSettingsLoaded()) {
+            tabsServedBeforeSettingsLoaded = true;
+        }
+    }
+
+    public static void onSettingsSnapshotPublished() {
+        if (!tabsServedBeforeSettingsLoaded) return;
+        tabsServedBeforeSettingsLoaded = false;
+        if (!tabsFiltered()) return;
+        Activity target = mainTabActivity.get();
+        if (target == null) return;
+        new Handler(Looper.getMainLooper()).post(() -> {
+            Activity current = mainTabActivity.get();
+            if (current == null || current.isFinishing() || current.isDestroyed()) return;
+            try {
+                current.recreate();
+            } catch (Throwable t) {
+                log("Store recreate after settings load: " + t);
+            }
+        });
+    }
 
     public static void hookStore(XC_LoadPackage.LoadPackageParam pkg) {
         Context context = currentApplication();
@@ -48,7 +83,7 @@ public final class StorePurificationHooks {
             XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     Context attached = (Context) p.args[0];
-                    startSettingsLoader();
+                    attachAppContextAndRefresh(attached);
                     installForVersion(attached, pkg.classLoader);
                 }
             });
@@ -59,7 +94,7 @@ public final class StorePurificationHooks {
         if (attempted || !"com.heytap.market".equals(context.getPackageName())) return;
         attempted = true;
         try {
-            startSettingsLoader();
+            attachAppContextAndRefresh(context);
             install(cl);
         } catch (Throwable t) { log("Store purification initialization: " + t); }
     }
@@ -128,7 +163,16 @@ public final class StorePurificationHooks {
         hook(cl, "a.a.a.w3f", "hasSplash", true,
                 p -> { if (enabled("block_splash")) p.setResult(false); });
 
+        hook(cl, PAGE + "main.maintab.MainTabFragment", "onViewCreated", true, p -> {
+            Object host = call(p.thisObject, "getActivity");
+            if (host instanceof Activity activity) {
+                mainTabActivity = new WeakReference<>(activity);
+            }
+            ensureSettingsReadyForTabs();
+        }, "android.view.View", "android.os.Bundle");
+
         hook(cl, PAGE + "struct.TabDataPresenter", "ރ", false, p -> {
+            ensureSettingsReadyForTabs();
             if (tabsFiltered()) p.setResult(filterTabs(p.getResult()));
         });
         hook(cl, PAGE + "struct.TabDataPresenter", "ނ", false, p -> installNavigation(p.getResult()));
@@ -269,6 +313,7 @@ public final class StorePurificationHooks {
                     || method.getParameterTypes()[0] != List.class || !navigationMethods.add(method)) continue;
             XposedBridge.hookMethod(method, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    ensureSettingsReadyForTabs();
                     if (!tabsFiltered() || !(p.args[0] instanceof List<?> tabs) || tabs.isEmpty()) return;
                     if (!tabs.get(0).getClass().getName().equals("com.heytap.card.main.api.model.TabDto")) return;
                     try { p.args[0] = visibleTabs(tabs); }

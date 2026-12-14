@@ -160,6 +160,7 @@ class MainActivity : ComponentActivity() {
                     xposedServices.add(service)
                     Log.i("ColorOSMod", "Xposed service bound: ${service.frameworkName} ${service.frameworkVersion} api=${service.apiVersion}")
                     val context = applicationContext
+                    RemoteSettingsSync.scheduleSync(context, service)
                     SystemFontStore.enqueueSync { SystemFontStore.sync(context, service) }
                     scopeObservers.forEach { it.run() }
                 }

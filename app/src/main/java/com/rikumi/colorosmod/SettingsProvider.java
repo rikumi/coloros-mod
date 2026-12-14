@@ -19,6 +19,7 @@ public class SettingsProvider extends ContentProvider {
 
     public static void notifySettingsChanged(Context context) {
         context.getContentResolver().notifyChange(NOTIFY_URI, null);
+        RemoteSettingsSync.scheduleSync(context);
     }
 
     @Override
@@ -27,10 +28,55 @@ public class SettingsProvider extends ContentProvider {
         if (getContext() != null) {
             Context context = getContext().getApplicationContext();
             FontFailureLog.initialize(context);
+            RemoteSettingsSync.ensureRegistered(context);
             new Thread(() -> WifiBssidMigration.migrate(context), "wifi-autojoin-migration").start();
             new Thread(() -> SystemFontMounts.INSTANCE.resume(context), "font-mount-recovery").start();
         }
         return true;
+    }
+
+    public static java.util.Map<String, Integer> readCurrentSnapshot(Context context) {
+        if (context == null) return null;
+        try {
+            Context de = context.createDeviceProtectedStorageContext();
+            SharedPreferences preferences = (de != null ? de : context)
+                    .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+            migrateAppDensityPrefs(context, preferences);
+            migrateNotificationIconPrefs(context, preferences);
+            migrateKeyguardClockSpacing(context, preferences);
+            migrateLauncherIconFontSize(context, preferences);
+            migrateLauncherFolderCornerRadius(context, preferences);
+            HiddenLauncherApps.migrate(context, preferences);
+            return buildSnapshot(preferences);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    public static java.util.Map<String, Integer> buildSnapshot(SharedPreferences sp) {
+        java.util.Map<String, Integer> out = new java.util.HashMap<>();
+        if (sp == null) return out;
+        java.util.Map<String, ?> all = sp.getAll();
+        for (java.util.Map.Entry<String, ?> e : all.entrySet()) {
+            Integer v = intValue(e.getValue());
+            if (v != null) out.put(e.getKey(), v);
+        }
+        Object components = all.get(HiddenLauncherApps.COMPONENTS);
+        if (components instanceof java.util.Set<?>) {
+            for (Object component : (java.util.Set<?>) components) {
+                if (component instanceof String) {
+                    out.put(HiddenLauncherApps.PREFIX + component, 1);
+                }
+            }
+        }
+        Object navigationPackages = all.get(AppNavigationSettings.PACKAGES);
+        if (navigationPackages instanceof java.util.Set<?>) {
+            out.put(AppNavigationSettings.CONFIGURED, 1);
+            for (Object pkg : (java.util.Set<?>) navigationPackages) {
+                if (pkg instanceof String) out.put(AppNavigationSettings.PREFIX + pkg, 1);
+            }
+        }
+        return out;
     }
 
     private SharedPreferences prefs() {
@@ -183,24 +229,8 @@ public class SettingsProvider extends ContentProvider {
             java.util.Map<String, ?> all = sp.getAll();
             if (KEY_ALL.equals(key)) {
                 MatrixCursor all2 = new MatrixCursor(new String[]{"k", "v"});
-                for (java.util.Map.Entry<String, ?> e : all.entrySet()) {
-                    Integer v = intValue(e.getValue());
-                    if (v != null) all2.addRow(new Object[]{e.getKey(), v});
-                }
-                Object components = all.get(HiddenLauncherApps.COMPONENTS);
-                if (components instanceof java.util.Set<?>) {
-                    for (Object component : (java.util.Set<?>) components) {
-                        if (component instanceof String) {
-                            all2.addRow(new Object[]{HiddenLauncherApps.PREFIX + component, 1});
-                        }
-                    }
-                }
-                Object navigationPackages = all.get(AppNavigationSettings.PACKAGES);
-                if (navigationPackages instanceof java.util.Set<?>) {
-                    all2.addRow(new Object[]{AppNavigationSettings.CONFIGURED, 1});
-                    for (Object pkg : (java.util.Set<?>) navigationPackages) {
-                        if (pkg instanceof String) all2.addRow(new Object[]{AppNavigationSettings.PREFIX + pkg, 1});
-                    }
+                for (java.util.Map.Entry<String, Integer> e : buildSnapshot(sp).entrySet()) {
+                    all2.addRow(new Object[]{e.getKey(), e.getValue()});
                 }
                 return all2;
             }

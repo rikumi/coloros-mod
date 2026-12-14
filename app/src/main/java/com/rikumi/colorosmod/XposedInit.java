@@ -388,6 +388,12 @@ public class XposedInit extends XposedModule {
     private static final long ONCHANGE_COALESCE_MS = 250;
     // 已注册的 ContentObserver。
     private static volatile android.database.ContentObserver sObserver = null;
+    // libxposed RemotePreferences 通道(由 lspd 提供, 不依赖模块 App 进程存活)。
+    private static volatile android.content.SharedPreferences sRemotePrefs = null;
+    private static volatile android.content.SharedPreferences.OnSharedPreferenceChangeListener sRemotePrefsListener = null;
+    private static volatile boolean sRemotePrefsLoaded = false;
+    // 无包可见性导致无法访问 ContentProvider 时, 仅依赖 RemotePreferences 监听, 避免无限退避重试。
+    private static volatile boolean sProviderInaccessible = false;
     // 单 worker 的 HandlerThread; null 表示未创建(首次 startSettingsLoader 时才建)。
     private static volatile android.os.HandlerThread sWorkerThread = null;
     private static volatile android.os.Handler sWorkerHandler = null;
@@ -397,12 +403,150 @@ public class XposedInit extends XposedModule {
     private static volatile boolean sSyncActive = false;
     private static final long STOP_JOIN_TIMEOUT_MS = 1500;
 
+    public static boolean isSettingsLoaded() {
+        return sSettingsLoaded;
+    }
+
+    public static void attachAppContextAndRefresh(android.content.Context context) {
+        if (context != null && sAppContext == null) {
+            android.content.Context app = context.getApplicationContext();
+            sAppContext = app != null ? app : context;
+        }
+        if (sWorkerThread == null || !sWorkerThread.isAlive()) {
+            startSettingsLoader();
+            return;
+        }
+        if (!sSettingsLoaded) {
+            android.os.Handler h = sWorkerHandler;
+            if (h != null && sSyncActive) {
+                sRetryQueued = false;
+                sRetryMs = RETRY_MIN_MS;
+                h.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (sSyncActive && !sSettingsLoaded) {
+                            refreshSettings();
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    public static boolean awaitInitialSettings(long timeoutMs) {
+        if (sSettingsLoaded) return true;
+        if (timeoutMs <= 0) return false;
+        synchronized (sLoadLock) {
+            if (sSettingsLoaded) return true;
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            try {
+                while (!sSettingsLoaded) {
+                    long left = deadline - System.currentTimeMillis();
+                    if (left <= 0) break;
+                    sLoadLock.wait(left);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return sSettingsLoaded;
+        }
+    }
+
+    private static void attachRemotePreferences(XposedInit module) {
+        if (module == null || sRemotePrefs != null) return;
+        try {
+            android.content.SharedPreferences remote = module.getRemotePreferences(PREF_NAME);
+            if (remote == null) return;
+            sRemotePrefs = remote;
+            java.util.Map<String, Integer> initial = readRemoteSnapshot(remote);
+            if (initial != null && !initial.isEmpty()) {
+                boolean wasLoaded = sSettingsLoaded;
+                sSnapshot = initial;
+                sRemotePrefsLoaded = true;
+                synchronized (sLoadLock) {
+                    sSettingsLoaded = true;
+                    sLoadLock.notifyAll();
+                }
+                if (!wasLoaded) {
+                    log("settings loaded from remote prefs: " + initial.size() + " keys");
+                }
+            }
+            android.content.SharedPreferences.OnSharedPreferenceChangeListener listener =
+                    new android.content.SharedPreferences.OnSharedPreferenceChangeListener() {
+                        @Override
+                        public void onSharedPreferenceChanged(android.content.SharedPreferences sp, String key) {
+                            final java.util.Map<String, Integer> updated = readRemoteSnapshot(sp);
+                            if (updated != null && !updated.isEmpty()) {
+                                sRemotePrefsLoaded = true;
+                                android.os.Handler h = sWorkerHandler;
+                                if (h != null && sSyncActive) {
+                                    h.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            publishSnapshot(updated);
+                                        }
+                                    });
+                                } else {
+                                    sSnapshot = updated;
+                                    synchronized (sLoadLock) {
+                                        sSettingsLoaded = true;
+                                        sLoadLock.notifyAll();
+                                    }
+                                }
+                            }
+                        }
+                    };
+            remote.registerOnSharedPreferenceChangeListener(listener);
+            sRemotePrefsListener = listener;
+        } catch (Throwable t) {
+            log("attachRemotePreferences unavailable: " + t);
+        }
+    }
+
+    private static void detachRemotePreferences() {
+        android.content.SharedPreferences remote = sRemotePrefs;
+        android.content.SharedPreferences.OnSharedPreferenceChangeListener listener = sRemotePrefsListener;
+        sRemotePrefs = null;
+        sRemotePrefsListener = null;
+        sRemotePrefsLoaded = false;
+        sProviderInaccessible = false;
+        if (remote != null && listener != null) {
+            try {
+                remote.unregisterOnSharedPreferenceChangeListener(listener);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static java.util.Map<String, Integer> readRemoteSnapshot(android.content.SharedPreferences remote) {
+        if (remote == null) return null;
+        try {
+            java.util.Map<String, ?> raw = remote.getAll();
+            if (raw == null || raw.isEmpty()) return null;
+            java.util.Map<String, Integer> out = new java.util.HashMap<String, Integer>(raw.size());
+            for (java.util.Map.Entry<String, ?> entry : raw.entrySet()) {
+                String k = entry.getKey();
+                Object v = entry.getValue();
+                if (k == null || v == null) continue;
+                if (v instanceof Number) {
+                    out.put(k, ((Number) v).intValue());
+                } else if (v instanceof Boolean) {
+                    out.put(k, ((Boolean) v) ? 1 : 0);
+                }
+            }
+            return out.isEmpty() ? null : out;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     public static void startSettingsLoader() {
         if (sWorkerThread != null && sWorkerThread.isAlive()) return;
         sSyncActive = true;
         sRefreshQueued = false;
         sRetryQueued = false;
         sObserverRetryQueued = false;
+        sProviderInaccessible = false;
         sRetryMs = RETRY_MIN_MS;
         android.os.HandlerThread ht = new android.os.HandlerThread("ColorOSMod-SettingsWorker");
         ht.start();
@@ -414,7 +558,14 @@ public class XposedInit extends XposedModule {
                 if (sIsSystemServer) {
                     allowBinderBlockingForCurrentThread();
                 }
-                registerSettingsObserverOnWorker();
+                boolean observerReady = registerSettingsObserverOnWorker();
+                if (sRemotePrefsLoaded && !sSnapshot.isEmpty()) {
+                    publishSnapshot(sSnapshot);
+                    if (sSyncActive && !observerReady && !sProviderInaccessible) {
+                        scheduleObserverRetry();
+                    }
+                    return;
+                }
                 refreshSettings();
             }
         });
@@ -450,6 +601,15 @@ public class XposedInit extends XposedModule {
             sObserver = observer;
             log("settings content observer registered");
             return true;
+        } catch (SecurityException se) {
+            if (sRemotePrefsLoaded) {
+                sProviderInaccessible = true;
+                log("settings provider inaccessible, using remote prefs");
+            } else {
+                log("registerContentObserver fail: " + se);
+            }
+            sObserver = null;
+            return false;
         } catch (Throwable t) {
             log("registerContentObserver fail: " + t);
             sObserver = null;
@@ -571,6 +731,9 @@ public class XposedInit extends XposedModule {
         if ("com.android.launcher".equals(sProcessName)) {
             LauncherHooks.onSettingsSnapshotPublished(all);
         }
+        if ("com.heytap.market".equals(sHookedPackageName) || "com.heytap.market".equals(sProcessName)) {
+            StorePurificationHooks.onSettingsSnapshotPublished();
+        }
         if ("com.android.systemui".equals(sHookedPackageName)) {
             com.rikumi.colorosmod.hooks.FingerprintRingHooks.refresh();
             GestureHooks.onGestureTouchSettingsChanged();
@@ -676,30 +839,34 @@ public class XposedInit extends XposedModule {
         }
         sWorkerThread = null;
         sWorkerHandler = null;
+        detachRemotePreferences();
         return true;
     }
 
-    // 一次性取回全部设置; 取不到(模块 App 未运行等)返回 null。
+    // 一次性取回全部设置; 优先查 SettingsProvider(模块存活时最新), 不可达时回落 RemotePreferences。
     private static java.util.Map<String, Integer> fetchAllSettings() {
         try {
-            if (!ensureAppContext()) return null;
-            ContentResolver cr = sAppContext.getContentResolver();
-            Uri uri = Uri.parse("content://" + SETTINGS_AUTHORITY + "/" + SETTINGS_ALL_KEY);
-            Cursor c = cr.query(uri, null, null, null, null);
-            if (c == null) return null;
-            try {
-                int ki = c.getColumnIndex("k");
-                int vi = c.getColumnIndex("v");
-                if (ki < 0 || vi < 0) return null;
-                java.util.Map<String, Integer> out = new java.util.HashMap<String, Integer>();
-                while (c.moveToNext()) out.put(c.getString(ki), c.getInt(vi));
-                return out;
-            } finally {
-                c.close();
+            if (ensureAppContext()) {
+                ContentResolver cr = sAppContext.getContentResolver();
+                Uri uri = Uri.parse("content://" + SETTINGS_AUTHORITY + "/" + SETTINGS_ALL_KEY);
+                Cursor c = cr.query(uri, null, null, null, null);
+                if (c != null) {
+                    try {
+                        int ki = c.getColumnIndex("k");
+                        int vi = c.getColumnIndex("v");
+                        if (ki >= 0 && vi >= 0) {
+                            java.util.Map<String, Integer> out = new java.util.HashMap<String, Integer>();
+                            while (c.moveToNext()) out.put(c.getString(ki), c.getInt(vi));
+                            return out;
+                        }
+                    } finally {
+                        c.close();
+                    }
+                }
             }
-        } catch (Throwable t) {
-            return null;
+        } catch (Throwable ignored) {
         }
+        return readRemoteSnapshot(sRemotePrefs);
     }
 
     // 预热未完成时的有限等待: 只在进程内首次读取时发生, 且无论是否等到都不再等第二次。
@@ -897,6 +1064,7 @@ public class XposedInit extends XposedModule {
         com.rikumi.colorosmod.hooks.SystemFontHooks.attach(this);
         sProcessName = param.getProcessName();
         sIsSystemServer = param.isSystemServer();
+        attachRemotePreferences(this);
         if (sIsSystemServer) com.rikumi.colorosmod.hooks.SystemFontDistributionHooks.hook(ClassLoader.getSystemClassLoader());
         com.rikumi.colorosmod.hooks.SystemFontReplacementHooks.hook(ClassLoader.getSystemClassLoader());
         if (!sIsSystemServer) com.rikumi.colorosmod.hooks.NativeFontHooks.hook(this);
@@ -974,6 +1142,7 @@ public class XposedInit extends XposedModule {
         }
 
         try { detach(); } catch (Throwable t) { log("hot reload detach failed: " + t); }
+        detachRemotePreferences();
         try { XposedHelpers.clearGenerationState(); }
         catch (Throwable t) { log("hot reload generation state clear failed: " + t); }
         try { sCache.clear(); } catch (Throwable t) { log("hot reload cache clear failed: " + t); }
@@ -1003,6 +1172,7 @@ public class XposedInit extends XposedModule {
         // 重要: HotReloadedParam 就是 ModuleLoadedParam 的子类, 恢复进程身份, 否则新 hooks 挂不上。
         sProcessName = param.getProcessName();
         sIsSystemServer = param.isSystemServer();
+        attachRemotePreferences(this);
         Object savedState = param.getSavedInstanceState();
         if (savedState instanceof Object[]) {
             Object[] state = (Object[]) savedState;
@@ -1204,7 +1374,8 @@ public class XposedInit extends XposedModule {
             StorePurificationHooks.hookStore(lpparam);
             return;
         }
-        if ("com.finshell.wallet".equals(packageName)
+        if ("com.heytap.health".equals(packageName)
+                || "com.finshell.wallet".equals(packageName)
                 || "com.coloros.gallery3d".equals(packageName)) {
             hookAppDensityEarly(param.getDefaultClassLoader(), packageName);
             // Keep package processing active; onPackageReady supplies the app class loader
@@ -1227,7 +1398,9 @@ public class XposedInit extends XposedModule {
     private static void hookAppDensityEarly(ClassLoader loader, String packageName) {
         if (loader == null) return;
         try {
-            if ("com.finshell.wallet".equals(packageName))
+            if ("com.heytap.health".equals(packageName))
+                com.rikumi.colorosmod.hooks.AppDensityHooks.hookHealth(loader);
+            else if ("com.finshell.wallet".equals(packageName))
                 com.rikumi.colorosmod.hooks.AppDensityHooks.hookWallet(loader);
             else if ("com.coloros.gallery3d".equals(packageName))
                 com.rikumi.colorosmod.hooks.AppDensityHooks.hookGallery(loader);
