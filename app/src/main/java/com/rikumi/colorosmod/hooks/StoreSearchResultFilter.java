@@ -30,19 +30,64 @@ final class StoreSearchResultFilter {
     // Do NOT include 1030 ("精选") or 1031 ("发现"), which are non-ad editorial tags.
     private static final Set<Integer> AD_LABEL_IDS = Set.of(1018, 1019, 1020);
 
+    // cx9 label ids rendered in orange gradient (tag_yellow_start -> tag_yellow_end):
+    // 1005 ("特权"), 1012 ("积分"), 1023 ("限免").
+    private static final Set<Integer> ORANGE_LABEL_IDS = Set.of(1005, 1012, 1023);
+
+    // ResourceDto.ext keys that render the orange coin reward tag ("+XX" + coin icon).
+    private static final Set<String> COIN_REWARD_EXT_KEYS = Set.of("coin_amount", "coin_sign");
+
+    // CardTemplateType.LINKED_TITLE (SearchCompensateCard): "没有合适的？反馈给我们" divider
+    // separating direct search results from unrelated fallback recommendations below it.
+    private static final int COMPENSATE_DIVIDER_CODE = 210;
+
+    static final class FilterResult {
+        final List<Object> cards;
+        final boolean compensateReached;
+
+        FilterResult(List<Object> cards, boolean compensateReached) {
+            this.cards = cards;
+            this.compensateReached = compensateReached;
+        }
+    }
+
     static List<Object> filter(List<?> cards) throws ReflectiveOperationException {
+        return filterBatch(cards).cards;
+    }
+
+    static FilterResult filterBatch(List<?> cards) throws ReflectiveOperationException {
         ArrayList<Object> result = new ArrayList<>();
-        if (cards == null) return result;
+        if (cards == null) return new FilterResult(result, false);
         for (Object card : cards) {
+            if (card != null && isCompensateDividerCard(card)) {
+                return new FilterResult(result, true);
+            }
             Object cleaned = filterCard(card);
             if (cleaned != null) result.add(cleaned);
         }
-        return result;
+        return new FilterResult(result, false);
     }
 
     static Object filterCard(Object card) throws ReflectiveOperationException {
-        if (card == null || isAdCard(card)) return null;
+        if (card == null || isAdCard(card) || isCompensateDividerCard(card)) return null;
         return cleanCard(card);
+    }
+
+    static boolean containsCompensateDivider(List<?> cards) throws ReflectiveOperationException {
+        if (cards == null) return false;
+        for (Object card : cards) {
+            if (card != null && isCompensateDividerCard(card)) return true;
+        }
+        return false;
+    }
+
+    static boolean isCompensateDividerCard(Object card) throws ReflectiveOperationException {
+        if (card == null) return false;
+        if (kind(card, "LinkedTitleCardDto")) return true;
+        Integer code = intField(card, "code");
+        if (code != null && code == COMPENSATE_DIVIDER_CODE) return true;
+        Integer origCode = intField(card, "origCode");
+        return origCode != null && origCode == COMPENSATE_DIVIDER_CODE;
     }
 
     private static boolean isAdCard(Object card) throws ReflectiveOperationException {
@@ -187,18 +232,137 @@ final class StoreSearchResultFilter {
 
     private static Object cleanResource(Object original) throws ReflectiveOperationException {
         Object copy = original;
+        boolean clearedRecDesc = false;
         for (String name : new String[]{"description", "aiExplainDescLabelDto", "recDescription"}) {
             Field field = field(original.getClass(), name);
             if (field == null || field.get(original) == null) continue;
             if (copy == original) copy = copy(original);
             field.set(copy, null);
+            clearedRecDesc = true;
         }
-        if (copy != original) {
+        if (clearedRecDesc) {
             // Do not fall back to the same recommendation text in its plain form.
             Field shortDesc = field(copy.getClass(), "shortDesc");
             if (shortDesc != null) shortDesc.set(copy, null);
         }
+
+        // Hide non-ad orange tags to the right of app names while keeping the result entry intact.
+        Field labelsField = field(original.getClass(), "labels");
+        if (labelsField != null && labelsField.get(original) instanceof Collection<?> labels) {
+            ArrayList<Object> keptLabels = null;
+            int idx = 0;
+            for (Object item : labels) {
+                if (item instanceof Number n && ORANGE_LABEL_IDS.contains(n.intValue())) {
+                    if (keptLabels == null) {
+                        keptLabels = new ArrayList<>();
+                        int j = 0;
+                        for (Object prev : labels) {
+                            if (j++ >= idx) break;
+                            keptLabels.add(prev);
+                        }
+                    }
+                } else if (keptLabels != null) {
+                    keptLabels.add(item);
+                }
+                idx++;
+            }
+            if (keptLabels != null) {
+                if (copy == original) copy = copy(original);
+                labelsField.set(copy, keptLabels);
+            }
+        }
+
+        Field labelDtoField = field(original.getClass(), "labelDto");
+        if (labelDtoField != null) {
+            Object labelDto = labelDtoField.get(original);
+            if (labelDto != null && isOrangeLabelDto(labelDto)) {
+                if (copy == original) copy = copy(original);
+                labelDtoField.set(copy, null);
+            }
+        }
+
+        Field extField = field(original.getClass(), "ext");
+        if (extField != null && extField.get(original) instanceof Map<?, ?> extMap) {
+            boolean hasCoinKey = false;
+            for (String key : COIN_REWARD_EXT_KEYS) {
+                if (extMap.containsKey(key)) {
+                    hasCoinKey = true;
+                    break;
+                }
+            }
+            if (hasCoinKey) {
+                HashMap<Object, Object> cleanedExt = new HashMap<>(extMap);
+                for (String key : COIN_REWARD_EXT_KEYS) cleanedExt.remove(key);
+                if (copy == original) copy = copy(original);
+                extField.set(copy, cleanedExt);
+            }
+        }
         return copy;
+    }
+
+    private static boolean isOrangeLabelDto(Object labelDto) throws ReflectiveOperationException {
+        Integer type = intField(labelDto, "type");
+        if (type != null && ORANGE_LABEL_IDS.contains(type)) return true;
+        String color = stringFieldOrGetter(labelDto, "color", "getColor");
+        return isOrangeColorHex(color);
+    }
+
+    private static String stringFieldOrGetter(Object target, String fieldName, String getterName)
+            throws ReflectiveOperationException {
+        Object val = fieldValue(target, fieldName);
+        if (val instanceof String s) return s;
+        try {
+            Method m = target.getClass().getMethod(getterName);
+            Object r = m.invoke(target);
+            if (r instanceof String s) return s;
+        } catch (NoSuchMethodException ignored) {
+        }
+        return null;
+    }
+
+    static boolean isOrangeColorHex(String raw) {
+        if (raw == null) return false;
+        String s = raw.trim();
+        if (s.startsWith("#")) s = s.substring(1);
+        int rgb;
+        try {
+            if (s.length() == 6) {
+                rgb = (int) Long.parseLong(s, 16);
+            } else if (s.length() == 8) {
+                long argb = Long.parseLong(s, 16);
+                int alpha = (int) ((argb >>> 24) & 0xFF);
+                if (alpha == 0) return false;
+                rgb = (int) (argb & 0xFFFFFF);
+            } else if (s.length() == 3) {
+                int r4 = Integer.parseInt(s.substring(0, 1), 16);
+                int g4 = Integer.parseInt(s.substring(1, 2), 16);
+                int b4 = Integer.parseInt(s.substring(2, 3), 16);
+                rgb = ((r4 * 17) << 16) | ((g4 * 17) << 8) | (b4 * 17);
+            } else {
+                return false;
+            }
+        } catch (NumberFormatException ignored) {
+            return false;
+        }
+        float r = ((rgb >>> 16) & 0xFF) / 255f;
+        float g = ((rgb >>> 8) & 0xFF) / 255f;
+        float b = (rgb & 0xFF) / 255f;
+        float max = Math.max(r, Math.max(g, b));
+        float min = Math.min(r, Math.min(g, b));
+        float delta = max - min;
+        if (max < 0.45f || delta < 0.001f) return false;
+        float sat = delta / max;
+        if (sat < 0.35f) return false;
+        float hue;
+        if (max == r) {
+            hue = 60f * (((g - b) / delta) % 6f);
+        } else if (max == g) {
+            hue = 60f * (((b - r) / delta) + 2f);
+        } else {
+            hue = 60f * (((r - g) / delta) + 4f);
+        }
+        if (hue < 0f) hue += 360f;
+        return hue >= 12f && hue <= 58f;
     }
 
     private static Object fieldValue(Object target, String name) throws ReflectiveOperationException {

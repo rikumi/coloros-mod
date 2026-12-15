@@ -27,6 +27,7 @@ public final class StorePurificationHooks {
     private static final String MARKET = "com.heytap.market.";
     private static final String DETAIL = "com.heytap.cdo.client.detail.cn.app.tabcontent.";
     private static final String ADAPTER_KIND = "colorosmod.store.adapterKind";
+    private static final String SEARCH_COMPENSATE_REACHED = "colorosmod.store.searchCompensateReached";
     private static final String VISIBLE_TABS = "colorosmod.store.visibleTabs";
     private static final String SOFTWARE_MODE = "colorosmod.store.emptySoftware";
     private static final String SOFTWARE = PAGE + "main.app.AppGroupFragment";
@@ -226,24 +227,58 @@ public final class StorePurificationHooks {
             hook(cl, adapter, "setExtPageType", true, p -> {
                 if ("SEARCH_PAGE".equals(String.valueOf(p.args[0]))) tag(p.thisObject, "search_result");
             }, "com.heytap.card.api.constants.CardApiConstants$ExtPageType");
+            hook(cl, adapter, "clearData", true, p ->
+                    XposedHelpers.setAdditionalInstanceField(p.thisObject, SEARCH_COMPENSATE_REACHED, Boolean.FALSE));
             for (String method : new String[]{"setDatas", "addDataAndNotifyChanged"}) {
+                boolean isReset = "setDatas".equals(method);
                 hook(cl, adapter, method, true, p -> {
                     Object kind = XposedHelpers.getAdditionalInstanceField(p.thisObject, ADAPTER_KIND);
                     if ("home".equals(kind) && enabled("empty_home")) p.args[0] = new ArrayList<>();
                     else if ("search".equals(kind) && enabled("clean_search")) p.args[0] = historyOnly(list(p.args[0]));
-                    else if ("search_result".equals(kind) && enabled("clean_search") && p.args[0] instanceof List<?> cards)
-                        p.args[0] = StoreSearchResultFilter.filter(cards);
+                    else if ("search_result".equals(kind) && enabled("clean_search") && p.args[0] instanceof List<?> cards) {
+                        if (isReset) {
+                            XposedHelpers.setAdditionalInstanceField(p.thisObject, SEARCH_COMPENSATE_REACHED, Boolean.FALSE);
+                        } else if (Boolean.TRUE.equals(
+                                XposedHelpers.getAdditionalInstanceField(p.thisObject, SEARCH_COMPENSATE_REACHED))) {
+                            p.args[0] = new ArrayList<>();
+                            return;
+                        }
+                        StoreSearchResultFilter.FilterResult filtered = StoreSearchResultFilter.filterBatch(cards);
+                        p.args[0] = filtered.cards;
+                        if (filtered.compensateReached) {
+                            XposedHelpers.setAdditionalInstanceField(p.thisObject, SEARCH_COMPENSATE_REACHED, Boolean.TRUE);
+                        }
+                    }
                 }, "java.util.List");
             }
             hook(cl, adapter, "insertSourceData", true, p -> {
                 Object kind = XposedHelpers.getAdditionalInstanceField(p.thisObject, ADAPTER_KIND);
                 if ("search_result".equals(kind) && enabled("clean_search") && p.args[1] != null) {
+                    if (Boolean.TRUE.equals(
+                            XposedHelpers.getAdditionalInstanceField(p.thisObject, SEARCH_COMPENSATE_REACHED))
+                            || StoreSearchResultFilter.isCompensateDividerCard(p.args[1])) {
+                        p.setResult(null);
+                        return;
+                    }
                     Object cleaned = StoreSearchResultFilter.filterCard(p.args[1]);
                     if (cleaned == null) p.setResult(null);
                     else p.args[1] = cleaned;
                 }
             }, "int", DTO + "CardDto");
         }
+        // Stop search-result pagination once the compensate divider ("没有合适的？反馈给我们") appears,
+        // so subsequent unrelated fallback recommendation pages are neither fetched nor appended.
+        hook(cl, DTO + "ViewLayerWrapDto", "getIsEnd", true, p -> {
+            if (!enabled("clean_search")) return;
+            List<?> cards = list(call(p.thisObject, "getCards"));
+            if (StoreSearchResultFilter.containsCompensateDivider(cards)) {
+                p.setResult(1);
+            }
+        });
+        // Prevent l4i/qoe from appending bottom related-word recommendation cards directly to adapter datas.
+        hook(cl, "com.heytap.cdo.searchx.domain.dto.SearchResultWrapDto", "getBotRecWordDto", true, p -> {
+            if (enabled("clean_search")) p.setResult(null);
+        });
         for (String provider : new String[]{"search.core.recommend.a", "search.core.recommend.b"}) {
             Class<?> type = XposedHelpers.findClassIfExists(MARKET + provider, cl);
             if (type == null) continue;
