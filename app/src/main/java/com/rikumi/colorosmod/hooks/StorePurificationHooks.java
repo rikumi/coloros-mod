@@ -190,17 +190,22 @@ public final class StorePurificationHooks {
         // below resolves the current manager instance and hooks its List-based update methods.
         tagPresenter(cl, PAGE + "main.home.HomeChosenCardAdapterPresenter", "home");
         tagPresenter(cl, MARKET + "search.core.fragment.home.SearchHomeCardAdapterPresenter", "search");
-        try {
-            Class<?> results = Class.forName(MARKET + "search.core.fragment.result.child.SearchResultChildFragment", false, cl);
-            for (Method factory : results.getDeclaredMethods()) {
-                if (!factory.getReturnType().getName().equals("com.heytap.card.api.listener.CardApiRecycleViewAdapter")) continue;
-                XposedBridge.hookMethod(factory, new XC_MethodHook() {
-                    @Override protected void afterHookedMethod(MethodHookParam p) {
-                        if (!p.hasThrowable()) tag(p.getResult(), "search_result");
-                    }
-                });
-            }
-        } catch (Throwable error) { log("Store search-result adapter lookup: " + error); }
+        for (String fragmentName : new String[]{
+                MARKET + "search.core.fragment.result.child.SearchResultChildFragment",
+                MARKET + "search.core.fragment.result.child.SearchResultCategoryChildFragment",
+                MARKET + "search.core.fragment.result.child.WideScreenSearchResultDefaultChildFragment"}) {
+            try {
+                Class<?> results = Class.forName(fragmentName, false, cl);
+                for (Method factory : results.getDeclaredMethods()) {
+                    if (!factory.getReturnType().getName().equals("com.heytap.card.api.listener.CardApiRecycleViewAdapter")) continue;
+                    XposedBridge.hookMethod(factory, new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam p) {
+                            if (!p.hasThrowable()) tag(p.getResult(), "search_result");
+                        }
+                    });
+                }
+            } catch (Throwable error) { log("Store search-result adapter lookup " + fragmentName + ": " + error); }
+        }
         hook(cl, PAGE + "base.CardFragment", "ຑ", false, p -> {
             String type = p.thisObject.getClass().getName();
             if (type.equals(PAGE + "main.home.HomeChildCardFragment")) {
@@ -230,6 +235,14 @@ public final class StorePurificationHooks {
                         p.args[0] = StoreSearchResultFilter.filter(cards);
                 }, "java.util.List");
             }
+            hook(cl, adapter, "insertSourceData", true, p -> {
+                Object kind = XposedHelpers.getAdditionalInstanceField(p.thisObject, ADAPTER_KIND);
+                if ("search_result".equals(kind) && enabled("clean_search") && p.args[1] != null) {
+                    Object cleaned = StoreSearchResultFilter.filterCard(p.args[1]);
+                    if (cleaned == null) p.setResult(null);
+                    else p.args[1] = cleaned;
+                }
+            }, "int", DTO + "CardDto");
         }
         for (String provider : new String[]{"search.core.recommend.a", "search.core.recommend.b"}) {
             Class<?> type = XposedHelpers.findClassIfExists(MARKET + provider, cl);
