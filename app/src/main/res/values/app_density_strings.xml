@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="fix_system_app_dpi">修复系统应用自定义 DPI</string>
+    <string name="fix_system_app_dpi_subtitle">目前适配相册/商店/钱包/天气/健康/云服务</string>
 </resources>

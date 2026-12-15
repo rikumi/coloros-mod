@@ -1376,7 +1376,8 @@ public class XposedInit extends XposedModule {
         }
         if ("com.heytap.health".equals(packageName)
                 || "com.finshell.wallet".equals(packageName)
-                || "com.coloros.gallery3d".equals(packageName)) {
+                || "com.coloros.gallery3d".equals(packageName)
+                || "com.heytap.cloud".equals(packageName)) {
             hookAppDensityEarly(param.getDefaultClassLoader(), packageName);
             // Keep package processing active; onPackageReady supplies the app class loader
             // and installs the remaining package hooks after Application creation.
@@ -1404,6 +1405,8 @@ public class XposedInit extends XposedModule {
                 com.rikumi.colorosmod.hooks.AppDensityHooks.hookWallet(loader);
             else if ("com.coloros.gallery3d".equals(packageName))
                 com.rikumi.colorosmod.hooks.AppDensityHooks.hookGallery(loader);
+            else if ("com.heytap.cloud".equals(packageName))
+                com.rikumi.colorosmod.hooks.AppDensityHooks.hookCloud(loader);
         } catch (Throwable error) {
             log("Early app density hook failed for " + packageName + ": " + error);
         }
@@ -1464,6 +1467,7 @@ public class XposedInit extends XposedModule {
                 || "com.heytap.health".equals(packageName)
                 || "com.finshell.wallet".equals(packageName)
                 || "com.coloros.gallery3d".equals(packageName)
+                || "com.heytap.cloud".equals(packageName)
                 || "com.android.packageinstaller".equals(packageName)
                 || "com.android.providers.media.module".equals(packageName)
                 || "com.oplus.athena".equals(packageName);
@@ -1512,6 +1516,8 @@ public class XposedInit extends XposedModule {
             com.rikumi.colorosmod.hooks.AppDensityHooks.hookWallet(lpparam.classLoader);
         } else if ("com.coloros.gallery3d".equals(lpparam.packageName)) {
             com.rikumi.colorosmod.hooks.AppDensityHooks.hookGallery(lpparam.classLoader);
+        } else if ("com.heytap.cloud".equals(lpparam.packageName)) {
+            com.rikumi.colorosmod.hooks.AppDensityHooks.hookCloud(lpparam.classLoader);
         } else if ("com.android.packageinstaller".equals(lpparam.packageName)) {
             com.rikumi.colorosmod.hooks.InstallerHooks.hook(lpparam);
         } else if ("com.oplus.pscanvas".equals(lpparam.packageName)) {

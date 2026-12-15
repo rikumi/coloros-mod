@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="fix_system_app_dpi">修復系統應用程式自訂 DPI</string>
+    <string name="fix_system_app_dpi_subtitle">目前適配相簿/商店/錢包/天氣/健康/雲端服務</string>
 </resources>

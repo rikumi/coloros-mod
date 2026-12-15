@@ -494,7 +494,6 @@ private val LOCKSCREEN: List<SettingsItem> = listOf(
 
 private val PURIFICATION: List<SettingsItem> = listOf(
     GroupTitleItem(R.string.ui_system_settings_group),
-    SwitchItem("system_apps_follow_system_dpi", R.string.fix_system_app_dpi),
     SelectItem("about_device_card_style", R.string.ui_about_device_card,
         listOf(R.string.ui_about_card_default, R.string.ui_about_card_coloros17, R.string.ui_about_card_coloros161, R.string.ui_about_card_coloros16, R.string.ui_about_card_coloros15,
             R.string.ui_about_card_oxygenos, R.string.ui_about_card_oxygenos15, R.string.ui_about_card_realme16, R.string.ui_about_card_realme15, R.string.ui_about_card_mod),
@@ -502,8 +501,9 @@ private val PURIFICATION: List<SettingsItem> = listOf(
         developerConfirmedSubtitle = R.string.ui_about_device_card_hint),
     SwitchItem("about_device_hide_marketing_enabled", R.string.ui_about_device_hide_marketing),
     SwitchItem("settings_disabled_module_spacing", R.string.ui_settings_disabled_module_spacing),
-    SwitchItem(com.rikumi.colorosmod.hooks.GmsAutofillImeHooks.KEY, R.string.ui_block_gms_autofill_ime),
     SwitchItem(MonetBlack.KEY, R.string.ui_system_monet_oled_black, rootBacked = true, masterManaged = false),
+    SwitchItem("system_apps_follow_system_dpi", R.string.fix_system_app_dpi, developerConfirmedSubtitle = R.string.fix_system_app_dpi_subtitle),
+    SwitchItem(com.rikumi.colorosmod.hooks.GmsAutofillImeHooks.KEY, R.string.ui_block_gms_autofill_ime),
     GroupTitleItem(R.string.installer_group),
     SwitchItem(InstallerSettings.RESTORE, R.string.installer_restore_legacy, rootBacked = true, masterManaged = false),
     SwitchItem("installer_disable_virus_scan", R.string.installer_disable_virus_scan),
@@ -1141,15 +1141,14 @@ private fun CategoryScreen(
         ) {
             // 第一个 group 的 header: 说明滑块两端值的含义。
             if (category.id != "system_fonts") {
-                item { SettingsSmallTitle(text = ctx.getString(SLIDER_GROUP_HINT)) }
+                item { SettingsSmallTitle(text = if (category.id == "purification") ctx.getString(R.string.purification_master_subtitle) else ctx.getString(SLIDER_GROUP_HINT)) }
             }
             if (category.items.masterItems.isNotEmpty()) {
                 item {
                     CategoryMasterToggle(
                         checked = masterChecked,
                         onCheckedChange = onMasterChange,
-                        developerConfirmedSubtitle = if (category.id == "purification")
-                            ctx.getString(R.string.purification_master_subtitle) else null,
+                        developerConfirmedSubtitle = null,
                     )
                 }
             }

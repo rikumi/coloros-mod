@@ -26,6 +26,7 @@ public final class AppDensityHooks {
     private static final AtomicBoolean sHealthHooked = new AtomicBoolean();
     private static final AtomicBoolean sWalletHooked = new AtomicBoolean();
     private static final AtomicBoolean sGalleryHooked = new AtomicBoolean();
+    private static final AtomicBoolean sCloudHooked = new AtomicBoolean();
     private static final ThreadLocal<Integer> sWalletCompatResDepth = new ThreadLocal<>();
 
     private AppDensityHooks() {}
@@ -354,6 +355,48 @@ public final class AppDensityHooks {
             sGalleryHooked.set(true);
             log("HOOK OK gallery DPI adapters=" + hookedCount);
         }
+    }
+
+    public static void hookCloud(ClassLoader loader) {
+        if (loader == null || sCloudHooked.get()) return;
+        AtomicBoolean applied = new AtomicBoolean();
+        int hookedCount = 0;
+        try {
+            // AppUtils.java (com.heytap.cloud.commonbase.utils.d):
+            // m(Context, Resources) and n(Context, Configuration) overwrite densityDpi with
+            // either the 360dp-derived value or IWindowManager.getInitialDisplayDensity(0).
+            Class<?> appUtils = Class.forName("com.heytap.cloud.commonbase.utils.d", false, loader);
+            for (Method method : appUtils.getDeclaredMethods()) {
+                if (!Modifier.isStatic(method.getModifiers())) continue;
+                Class<?>[] args = method.getParameterTypes();
+                if (method.getReturnType() == void.class
+                        && Arrays.equals(args, new Class<?>[]{Context.class, Resources.class})) {
+                    override(method, KEY, null, -1, applied, "cloud DPI fix applied");
+                    hookedCount++;
+                } else if (method.getReturnType() == boolean.class
+                        && Arrays.equals(args, new Class<?>[]{Context.class, Configuration.class})) {
+                    override(method, KEY, false, -1, applied, "cloud DPI fix applied");
+                    hookedCount++;
+                }
+            }
+            for (String caller : new String[]{
+                    "com.heytap.cloud.CloudHeytapApplication",
+                    "com.heytap.cloud.ui.CloudBaseActivity"}) {
+                try {
+                    Class<?> type = Class.forName(caller, false, loader);
+                    for (Method method : type.getDeclaredMethods()) {
+                        String name = method.getName();
+                        if ("attachBaseContext".equals(name) || "onConfigurationChanged".equals(name)) {
+                            XposedBridge.deoptimize(method);
+                        }
+                    }
+                } catch (Throwable error) { log("Cloud density caller " + caller + ": " + error); }
+            }
+            if (hookedCount > 0) {
+                sCloudHooked.set(true);
+                log("HOOK OK cloud DPI adapters=" + hookedCount);
+            }
+        } catch (Throwable error) { log("Cloud density adapter: " + error); }
     }
 
     private static Method findGalleryAdjustContextMethod(Class<?> base) {

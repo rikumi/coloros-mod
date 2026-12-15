@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="fix_system_app_dpi">Fix custom DPI in system apps</string>
+    <string name="fix_system_app_dpi_subtitle">Currently supports Photos/App Market/Wallet/Weather/Health/Cloud</string>
 </resources>

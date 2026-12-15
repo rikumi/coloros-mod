@@ -16,6 +16,7 @@
         <package android:name="com.heytap.health" />
         <package android:name="com.finshell.wallet" />
         <package android:name="com.coloros.gallery3d" />
+        <package android:name="com.heytap.cloud" />
         <package android:name="com.android.launcher" />
         <package android:name="com.android.systemui" />
         <package android:name="com.oplus.pscanvas" />
