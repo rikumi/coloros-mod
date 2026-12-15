@@ -413,6 +413,8 @@ private val HIDDEN: List<SettingsItem> = listOf(
     SwitchItem("hide_apps_title_folder_enabled", R.string.ui_hide_apps_folder_title),
     GroupTitleItem(R.string.ui_fully_hidden_apps),
     SwitchItem("hidden_launcher_apps_enabled", R.string.ui_hidden_launcher_apps),
+    GroupTitleItem(R.string.ui_hide_root_env),
+    SwitchItem(RootEnvironmentApps.ENABLED, R.string.ui_hide_root_env_apps),
 )
 
 private val DISABLED_APPS: List<SettingsItem> = listOf(
@@ -504,14 +506,6 @@ private val PURIFICATION: List<SettingsItem> = listOf(
     SwitchItem(MonetBlack.KEY, R.string.ui_system_monet_oled_black, rootBacked = true, masterManaged = false),
     SwitchItem("system_apps_follow_system_dpi", R.string.fix_system_app_dpi, developerConfirmedSubtitle = R.string.fix_system_app_dpi_subtitle),
     SwitchItem(com.rikumi.colorosmod.hooks.GmsAutofillImeHooks.KEY, R.string.ui_block_gms_autofill_ime),
-    GroupTitleItem(R.string.installer_group),
-    SwitchItem(InstallerSettings.RESTORE, R.string.installer_restore_legacy, rootBacked = true, masterManaged = false),
-    SwitchItem("installer_disable_virus_scan", R.string.installer_disable_virus_scan),
-    SwitchItem("installer_hide_finish_suggestions", R.string.installer_hide_finish_suggestions),
-    SwitchItem("installer_show_first_header", R.string.installer_show_first_header),
-    SwitchItem(PlayStoreUpdatePolicy.KEY, R.string.ui_preserve_play_store_update,
-        developerConfirmedSubtitle = R.string.ui_preserve_play_store_update_subtitle,
-        rootBacked = true, masterManaged = false, masterEnableAllowed = false),
     GroupTitleItem(R.string.store_group),
     SwitchItem("store_block_splash", R.string.store_block_splash),
     SwitchItem("store_hide_featured", R.string.store_hide_featured),
@@ -548,8 +542,35 @@ private val PURIFICATION: List<SettingsItem> = listOf(
     SwitchItem("weather_hide_theme", R.string.weather_hide_theme),
     SwitchItem("weather_legacy_background", R.string.weather_legacy_background),
     SelectItem("weather_api_region", R.string.weather_api_region, listOf(R.string.weather_api_default, R.string.weather_api_china, R.string.weather_api_overseas)),
+    GroupTitleItem(R.string.camera_group),
+    SelectItem(
+        XposedInit.KEY_CAMERA_FIND_LIGHT_STYLE,
+        R.string.camera_find_light_style,
+        listOf(R.string.camera_style_default, R.string.camera_style_enabled, R.string.camera_style_disabled),
+    ),
+    SelectItem(
+        XposedInit.KEY_CAMERA_HASSELBLAD_ORANGE_UI,
+        R.string.camera_hasselblad_orange_ui,
+        listOf(R.string.camera_style_default, R.string.camera_style_enabled, R.string.camera_style_disabled),
+    ),
     GroupTitleItem(R.string.app_start_confirm_permission_group),
     SwitchItem("app_start_confirm_always_allow_enabled", R.string.app_start_confirm_always_allow),
+    GroupTitleItem(R.string.installer_group),
+    SwitchItem(InstallerSettings.RESTORE, R.string.installer_restore_legacy, rootBacked = true, masterManaged = false),
+    SwitchItem("installer_disable_virus_scan", R.string.installer_disable_virus_scan),
+    SwitchItem("installer_hide_finish_suggestions", R.string.installer_hide_finish_suggestions),
+    SwitchItem("installer_show_first_header", R.string.installer_show_first_header),
+    SwitchItem(PlayStoreUpdatePolicy.KEY, R.string.ui_preserve_play_store_update,
+        developerConfirmedSubtitle = R.string.ui_preserve_play_store_update_subtitle,
+        rootBacked = true, masterManaged = false, masterEnableAllowed = false),
+    GroupTitleItem(R.string.ui_corepatch_group),
+    SwitchItem(com.rikumi.colorosmod.hooks.CorePatchHooks.KEY_BYPASS_DOWNGRADE, R.string.ui_corepatch_bypass_downgrade),
+    SwitchItem(com.rikumi.colorosmod.hooks.CorePatchHooks.KEY_BYPASS_SIGNATURE, R.string.ui_corepatch_bypass_signature),
+    SwitchItem(com.rikumi.colorosmod.hooks.CorePatchHooks.KEY_DISABLE_VERIFICATION_AGENT, R.string.ui_corepatch_disable_verification_agent),
+    GroupTitleItem(R.string.ui_device_rights_group),
+    SwitchItem(com.rikumi.colorosmod.hooks.DeviceRightsHooks.KEY_DISABLE_FLAG_SECURE, R.string.ui_disable_flag_secure),
+    SwitchItem(com.rikumi.colorosmod.hooks.DeviceRightsHooks.KEY_BLOCK_SCREENSHOT_EVENTS, R.string.ui_block_screenshot_events),
+    SwitchItem(com.rikumi.colorosmod.hooks.DeviceRightsHooks.KEY_HIDE_DEV_USB_DEBUG, R.string.ui_hide_dev_usb_debug),
 )
 
 private val SYSTEM_FONTS: List<SettingsItem> = listOf(
@@ -628,6 +649,7 @@ internal fun settingValueTypes(): Map<String, Class<*>> = buildMap {
 private const val DISABLED_APPS_ID = "disabled_apps"
 private const val HIDDEN_NOTIFICATIONS_ID = "hidden_notifications"
 private const val HIDDEN_LAUNCHER_APPS_ID = "hidden_launcher_apps"
+private const val ROOT_ENV_APPS_ID = "root_env_apps"
 private const val NAVIGATION_APPS_ID = "navigation_apps"
 private const val FONT_APPS_ID = "font_mount_apps"
 
@@ -727,7 +749,7 @@ private val SLIDER_GROUP_HINT = R.string.ui_slider_hint
 private const val MASTER_TOGGLE_ANIM_MS = 350L
 
 internal fun parentSettingsPage(id: String?): String? = when (id) {
-    HIDDEN_LAUNCHER_APPS_ID -> "hidden_apps"
+    HIDDEN_LAUNCHER_APPS_ID, ROOT_ENV_APPS_ID -> "hidden_apps"
     NAVIGATION_APPS_ID -> "navigation"
     FONT_APPS_ID -> "system_fonts"
     LICENSES_PAGE -> ABOUT_PAGE
@@ -797,6 +819,11 @@ fun SettingsScreen(resumeRequest: Int = 0) {
                                 setBool(ctx, item.key, target)
                                 // 一键启用“彻底隐藏应用”时, 默认补上电话本与 Gboard(若已安装)。
                                 if (target && item.key == HiddenLauncherApps.ENABLED) addDefaultHiddenApps(ctx)
+                                if (target && item.key == RootEnvironmentApps.ENABLED) {
+                                    if (RootEnvironmentApps.addDefaultPackages(ctx, ctx.settingsPrefs())) {
+                                        SettingsProvider.notifySettingsChanged(ctx)
+                                    }
+                                }
                             }
                         }
                         is FolderBlockItem -> {
@@ -849,7 +876,7 @@ fun SettingsScreen(resumeRequest: Int = 0) {
                     // 桌面设置是右栏默认页, 点击它回到 null 以保持返回键能退出。
                     onOpenCategory = { id -> navigate(if (id == "desktop") null else id) },
                     selectedCategoryId = when (openCategoryId) {
-                        HIDDEN_LAUNCHER_APPS_ID -> "hidden_apps"
+                        HIDDEN_LAUNCHER_APPS_ID, ROOT_ENV_APPS_ID -> "hidden_apps"
                         NAVIGATION_APPS_ID -> "navigation"
                         FONT_APPS_ID -> "system_fonts"
                         LICENSES_PAGE -> ABOUT_PAGE
@@ -930,6 +957,7 @@ private fun DetailPane(
             showBack = showBack, onSettingsImported = onItemChanged)
         LICENSES_PAGE -> OpenSourceScreen(onBack = { navigate(ABOUT_PAGE) })
         HIDDEN_LAUNCHER_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("hidden_apps") })
+        ROOT_ENV_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("hidden_apps") }, rootEnvApps = true)
         NAVIGATION_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("navigation") }, navigationApplications = true)
         FONT_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("system_fonts") }, fontApplications = true)
         DISABLED_APPS_ID -> DisabledAppsScreen(ctx = ctx, onBack = { navigate(null) }, showBack = showBack)
@@ -953,6 +981,7 @@ private fun DetailPane(
                 onItemChanged = onItemChanged,
                 onBack = { navigate(null) },
                 onOpenHiddenApps = { navigate(HIDDEN_LAUNCHER_APPS_ID) },
+                onOpenRootEnvApps = { navigate(ROOT_ENV_APPS_ID) },
                 onOpenNavigationApps = { navigate(NAVIGATION_APPS_ID) },
                 onOpenFontApps = { navigate(FONT_APPS_ID) },
                 onOpenWifi = { navigate("wifi_bssid:" + android.net.Uri.encode(it)) },
@@ -1091,6 +1120,7 @@ private fun CategoryScreen(
     onItemChanged: () -> Unit,
     onBack: () -> Unit,
     onOpenHiddenApps: () -> Unit,
+    onOpenRootEnvApps: () -> Unit,
     onOpenNavigationApps: () -> Unit,
     onOpenFontApps: () -> Unit,
     onOpenWifi: (String) -> Unit,
@@ -1220,9 +1250,15 @@ private fun CategoryScreen(
                         onOpenNavigationApps = onOpenNavigationApps,
                         onOpenFontApps = onOpenFontApps,
                         onOpenWifi = onOpenWifi,
-                        footerContent = if (group.items.any { it is SwitchItem && it.key == "hidden_launcher_apps_enabled" }) {
-                            { SettingsCategoryRow(icon = null, title = ctx.getString(R.string.ui_hidden_apps_list), onClick = onOpenHiddenApps) }
-                        } else null,
+                        footerContent = when {
+                            group.items.any { it is SwitchItem && it.key == "hidden_launcher_apps_enabled" } -> {
+                                { SettingsCategoryRow(icon = null, title = ctx.getString(R.string.ui_hidden_apps_list), onClick = onOpenHiddenApps) }
+                            }
+                            group.items.any { it is SwitchItem && it.key == RootEnvironmentApps.ENABLED } -> {
+                                { SettingsCategoryRow(icon = null, title = ctx.getString(R.string.ui_hide_root_env_apps_list), onClick = onOpenRootEnvApps) }
+                            }
+                            else -> null
+                        },
                     )
                 }
             }
@@ -1788,6 +1824,17 @@ internal fun setBool(ctx: Context, key: String, value: Boolean) {
         }
     }
     if (key == HomeControlsTileSettings.KEY) HomeControlsTileSettings.sync(ctx)
+    if (key == RootEnvironmentApps.ENABLED && value && !prefs.contains(RootEnvironmentApps.PACKAGES)) {
+        val context = ctx.applicationContext
+        Thread({
+            RootEnvironmentApps.ensureInitialized(context, context.settingsPrefs())
+            SettingsProvider.notifySettingsChanged(context)
+        }, "root-env-apps-init").start()
+    }
+    if (key == com.rikumi.colorosmod.hooks.DeviceRightsHooks.KEY_HIDE_DEV_USB_DEBUG) {
+        val context = ctx.applicationContext
+        Thread({ UsbDebugEnhanceManager.sync(context, value) }, "usb-debug-enhance-sync").start()
+    }
     SettingsProvider.notifySettingsChanged(ctx)
 }
 

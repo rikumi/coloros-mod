@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="camera_group">系統相機</string>
+    <string name="camera_find_light_style">系統相機 UI 開啟質感光效</string>
+    <string name="camera_hasselblad_orange_ui">系統相機哈蘇橙色 UI</string>
+    <string name="camera_style_default">不修改</string>
+    <string name="camera_style_enabled">開啟</string>
+    <string name="camera_style_disabled">關閉</string>
+</resources>

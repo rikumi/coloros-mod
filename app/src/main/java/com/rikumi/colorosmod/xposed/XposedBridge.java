@@ -2,6 +2,7 @@ package com.rikumi.colorosmod.xposed;
 
 import android.util.Log;
 
+import java.lang.reflect.Executable;
 import java.lang.reflect.Member;
 import java.lang.reflect.Method;
 import java.util.Set;
@@ -52,6 +53,14 @@ public final class XposedBridge {
     public static void deoptimize(Method method) {
         try { framework().deoptimize(method); }
         catch (Throwable ignored) {}
+    }
+
+    public static XposedInterface.HookHandle hookChain(Executable executable, XposedInterface.Hooker hooker) {
+        return XposedHelpers.hookChainExecutable(executable, hooker);
+    }
+
+    public static XposedInterface.Invoker<?, Method> getOriginInvoker(Method method) {
+        return framework().getInvoker(method).setType(XposedInterface.Invoker.Type.ORIGIN);
     }
 
     public static Set<XC_MethodHook.Unhook> hookAllConstructors(Class<?> hookClass, XC_MethodHook callback) {

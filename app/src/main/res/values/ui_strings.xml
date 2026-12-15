@@ -236,4 +236,15 @@
     <string name="ui_system_monet_oled_black">系统级 Monet 纯黑配色</string>
     <string name="ui_system_monet_oled_black_subtitle">开启后将无法更换系统主题色</string>
     <string name="ui_system_monet_oled_black_failed">修改失败：%1$s</string>
+    <string name="ui_hide_root_env">隐藏 Root 环境</string>
+    <string name="ui_hide_root_env_apps">对其它应用隐藏 Root 环境应用</string>
+    <string name="ui_hide_root_env_apps_list">隐藏的 Root 环境应用列表</string>
+    <string name="ui_corepatch_group">核心破解 - 相对安全的基础版本</string>
+    <string name="ui_corepatch_bypass_downgrade">允许降级安装应用</string>
+    <string name="ui_corepatch_bypass_signature">禁用安装/覆盖/共享用户签名验证</string>
+    <string name="ui_corepatch_disable_verification_agent">禁用 Play 保护机制扫描与开发者验证</string>
+    <string name="ui_device_rights_group">设备权利</string>
+    <string name="ui_disable_flag_secure">反禁用截屏录屏</string>
+    <string name="ui_block_screenshot_events">禁止应用获取截屏事件</string>
+    <string name="ui_hide_dev_usb_debug">隐藏开发者及有线/无线调试状态</string>
 </resources>

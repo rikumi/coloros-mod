@@ -28,6 +28,7 @@ import com.rikumi.colorosmod.hooks.MediaProviderHooks;
 import com.rikumi.colorosmod.hooks.MultiWindowHooks;
 import com.rikumi.colorosmod.hooks.SafecenterHooks;
 import com.rikumi.colorosmod.hooks.AppStartConfirmHooks;
+import com.rikumi.colorosmod.hooks.CameraHooks;
 import com.rikumi.colorosmod.hooks.SettingsHooks;
 import com.rikumi.colorosmod.hooks.SystemServerHooks;
 import com.rikumi.colorosmod.hooks.SystemUiHooks;
@@ -247,6 +248,29 @@ public class XposedInit extends XposedModule {
     public static final String KEY_RECENTS_SWIPE_UP_KILL_SUBSIDIARY_ENABLED =
             "recents_swipe_up_kill_subsidiary_enabled";
     public static final String KEY_HIDDEN_LAUNCHER_APPS_ENABLED = HiddenLauncherApps.ENABLED;
+    public static final String KEY_HIDE_ROOT_ENV_APPS_ENABLED = RootEnvironmentApps.ENABLED;
+    private static volatile Object[] sRootEnvHiddenSnapshot =
+            new Object[]{null, java.util.Collections.emptySet()};
+
+    @SuppressWarnings("unchecked")
+    public static java.util.Set<String> getRootEnvHiddenPackages() {
+        java.util.Map<String, Integer> settings = sSnapshot;
+        Object[] cached = sRootEnvHiddenSnapshot;
+        if (cached[0] == settings) return (java.util.Set<String>) cached[1];
+        java.util.Set<String> packages = new java.util.HashSet<>();
+        if (Integer.valueOf(1).equals(settings.get(KEY_HIDE_ROOT_ENV_APPS_ENABLED))) {
+            for (java.util.Map.Entry<String, Integer> entry : settings.entrySet()) {
+                String key = entry.getKey();
+                if (key.startsWith(RootEnvironmentApps.PREFIX) && Integer.valueOf(1).equals(entry.getValue())) {
+                    String pkg = key.substring(RootEnvironmentApps.PREFIX.length());
+                    if (!pkg.isEmpty()) packages.add(pkg);
+                }
+            }
+        }
+        java.util.Set<String> result = java.util.Collections.unmodifiableSet(packages);
+        sRootEnvHiddenSnapshot = new Object[]{settings, result};
+        return result;
+    }
     public static java.util.Set<String> navigationApplications() {
         java.util.Map<String, Integer> snapshot = sSnapshot;
         if (!snapshot.containsKey(AppNavigationSettings.CONFIGURED)) {
@@ -363,6 +387,13 @@ public class XposedInit extends XposedModule {
     public static final String KEY_KEYGUARD_SLIDE_INPUT_ENABLED = "keyguard_slide_input_enabled";
     public static final String KEY_KEYGUARD_NO_CHARGE_ANIM_ENABLED =
             "keyguard_no_charge_anim_enabled";
+
+    // 系统相机界面质感光效与哈苏橙色 UI 三态开关: 0=不修改, 1=开启, 2=关闭。
+    public static final String KEY_CAMERA_FIND_LIGHT_STYLE = "camera_find_light_style";
+    public static final String KEY_CAMERA_HASSELBLAD_ORANGE_UI = "camera_hasselblad_orange_ui";
+    public static final int CAMERA_STYLE_DEFAULT = 0;
+    public static final int CAMERA_STYLE_ENABLED = 1;
+    public static final int CAMERA_STYLE_DISABLED = 2;
 
     // 跨进程读取开关用的应用 Context(被 hook 进程自身)与 ContentProvider 通道所需的字段。
     public static volatile android.content.Context sAppContext;
@@ -1224,6 +1255,9 @@ public class XposedInit extends XposedModule {
             SystemServerHooks.hookFloatWindowCount(systemServerLpparam());
             SystemServerHooks.hookRecentsSwipeUpKillSystemServer(systemServerLpparam());
             com.rikumi.colorosmod.hooks.AppNavigationHooks.hookSystemServer(sSystemServerClassLoader);
+            com.rikumi.colorosmod.hooks.RootEnvironmentHideHooks.hook(sSystemServerClassLoader);
+            com.rikumi.colorosmod.hooks.CorePatchHooks.hook(sSystemServerClassLoader);
+            com.rikumi.colorosmod.hooks.DeviceRightsHooks.hookSystemServer(sSystemServerClassLoader);
             com.rikumi.colorosmod.hooks.GmsAutofillImeHooks.hook(sSystemServerClassLoader);
             com.rikumi.colorosmod.hooks.RecentFreeformHistoryHooks.hook(systemServerLpparam());
             SystemServerHooks.hookStatusBarThirdPartyOverlayEvents(systemServerLpparam());
@@ -1382,6 +1416,9 @@ public class XposedInit extends XposedModule {
             // Keep package processing active; onPackageReady supplies the app class loader
             // and installs the remaining package hooks after Application creation.
         }
+        if ("com.oplus.camera".equals(packageName)) {
+            CameraHooks.hookCameraEarly(param.getDefaultClassLoader(), param.getApplicationInfo());
+        }
         if (!"com.android.launcher".equals(packageName)) return;
         synchronized (XposedInit.class) {
             if (sAppProcessHooked) return;
@@ -1468,9 +1505,14 @@ public class XposedInit extends XposedModule {
                 || "com.finshell.wallet".equals(packageName)
                 || "com.coloros.gallery3d".equals(packageName)
                 || "com.heytap.cloud".equals(packageName)
+                || "com.oplus.camera".equals(packageName)
                 || "com.android.packageinstaller".equals(packageName)
+                || "com.oplus.appdetail".equals(packageName)
                 || "com.android.providers.media.module".equals(packageName)
-                || "com.oplus.athena".equals(packageName);
+                || "com.oplus.athena".equals(packageName)
+                || "com.oplus.screenshot".equals(packageName)
+                || "com.oplus.screenrecorder".equals(packageName)
+                || "com.oplus.appplatform".equals(packageName);
     }
 
     @Override
@@ -1501,6 +1543,7 @@ public class XposedInit extends XposedModule {
             LauncherHooks.hookLauncher(lpparam);
         } else if ("com.android.systemui".equals(lpparam.packageName)) {
             SystemUiHooks.hookSystemUi(lpparam);
+            com.rikumi.colorosmod.hooks.DeviceRightsHooks.hookAppProcess(lpparam.classLoader, lpparam.packageName);
         } else if ("com.coloros.weather2".equals(lpparam.packageName)
                 || "net.oneplus.weather".equals(lpparam.packageName)
                 || "com.coloros.weather".equals(lpparam.packageName)
@@ -1518,8 +1561,12 @@ public class XposedInit extends XposedModule {
             com.rikumi.colorosmod.hooks.AppDensityHooks.hookGallery(lpparam.classLoader);
         } else if ("com.heytap.cloud".equals(lpparam.packageName)) {
             com.rikumi.colorosmod.hooks.AppDensityHooks.hookCloud(lpparam.classLoader);
+        } else if ("com.oplus.camera".equals(lpparam.packageName)) {
+            CameraHooks.hookCamera(lpparam);
         } else if ("com.android.packageinstaller".equals(lpparam.packageName)) {
             com.rikumi.colorosmod.hooks.InstallerHooks.hook(lpparam);
+        } else if ("com.oplus.appdetail".equals(lpparam.packageName)) {
+            com.rikumi.colorosmod.hooks.InstallerHooks.hookAppDetail(lpparam);
         } else if ("com.oplus.pscanvas".equals(lpparam.packageName)) {
             MultiWindowHooks.hookCanvasControlBar(lpparam);
         } else if ("com.oplus.safecenter".equals(lpparam.packageName)) {
@@ -1534,6 +1581,10 @@ public class XposedInit extends XposedModule {
             MediaProviderHooks.hookMediaProvider(lpparam);
         } else if ("com.oplus.athena".equals(lpparam.packageName)) {
             com.rikumi.colorosmod.hooks.RecentsClearMemoryHooks.hookAthena(lpparam);
+        } else if ("com.oplus.screenshot".equals(lpparam.packageName)
+                || "com.oplus.screenrecorder".equals(lpparam.packageName)
+                || "com.oplus.appplatform".equals(lpparam.packageName)) {
+            com.rikumi.colorosmod.hooks.DeviceRightsHooks.hookAppProcess(lpparam.classLoader, lpparam.packageName);
         } else if ("android".equals(lpparam.packageName)) {
             com.rikumi.colorosmod.hooks.SplashScreenHooks.hookSystemServer(lpparam.classLoader, this);
             com.rikumi.colorosmod.hooks.MBackQuickBackBypass.hook(lpparam.classLoader);
@@ -1553,6 +1604,9 @@ public class XposedInit extends XposedModule {
             // system_server: 多任务上划彻底结束进程, 配合 LauncherHooks 的 removeTask 补调
             SystemServerHooks.hookRecentsSwipeUpKillSystemServer(lpparam);
             com.rikumi.colorosmod.hooks.AppNavigationHooks.hookSystemServer(lpparam.classLoader);
+            com.rikumi.colorosmod.hooks.RootEnvironmentHideHooks.hook(lpparam.classLoader);
+            com.rikumi.colorosmod.hooks.CorePatchHooks.hook(lpparam.classLoader);
+            com.rikumi.colorosmod.hooks.DeviceRightsHooks.hookSystemServer(lpparam.classLoader);
             com.rikumi.colorosmod.hooks.GmsAutofillImeHooks.hook(lpparam.classLoader);
             com.rikumi.colorosmod.hooks.RecentFreeformHistoryHooks.hook(lpparam);
             // system_server: 第三方悬浮窗变化事件, 供状态栏歌词避让功能按事件刷新窗口信息。

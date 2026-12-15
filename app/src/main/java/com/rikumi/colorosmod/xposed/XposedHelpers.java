@@ -50,10 +50,14 @@ public final class XposedHelpers {
     // ------------------------------------------------------------------ Hook
 
     public static XposedInterface.HookHandle hookChainMethod(Method method, XposedInterface.Hooker hooker) {
+        return hookChainExecutable(method, hooker);
+    }
+
+    public static XposedInterface.HookHandle hookChainExecutable(Executable executable, XposedInterface.Hooker hooker) {
         XposedInterface framework = XposedBridge.framework();
-        method.setAccessible(true);
-        try { framework.deoptimize(method); } catch (Throwable ignored) {}
-        return framework.hook(method).intercept(chain -> {
+        executable.setAccessible(true);
+        try { framework.deoptimize(executable); } catch (Throwable ignored) {}
+        return framework.hook(executable).intercept(chain -> {
             if (!enterHook()) return chain.proceed();
             try { return hooker.intercept(chain); }
             finally { leaveHook(); }

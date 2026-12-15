@@ -2,11 +2,15 @@ package com.rikumi.colorosmod
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.BitmapFactory
+import android.graphics.drawable.Drawable
 import android.util.Base64
 import android.widget.Toast
+import java.io.File
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -36,17 +40,71 @@ import io.github.suqi8.coui.kmp.theme.COUITheme
 
 private data class HiddenAppEntry(val component: String, val name: String, val icon: Bitmap?, val safeHidden: Boolean = false)
 
-private fun appEntry(context: Context, component: String, navigationApplications: Boolean = false): HiddenAppEntry {
+private fun drawableToBitmap(drawable: Drawable, size: Int = 96): Bitmap {
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    drawable.setBounds(0, 0, size, size)
+    drawable.draw(Canvas(bitmap))
+    return bitmap
+}
+
+private fun loadArchivePackageEntry(context: Context, key: String, pkg: String): HiddenAppEntry? {
+    val pm = context.packageManager
+    val escaped = "'" + pkg.replace("'", "'\\''") + "'"
+    val apkPath = runRoot("pm path $escaped")?.lineSequence()
+        ?.map { it.trim() }
+        ?.firstOrNull { it.startsWith("package:") }
+        ?.removePrefix("package:")
+        ?.takeIf { it.isNotBlank() } ?: return null
+    return runCatching {
+        @Suppress("DEPRECATION")
+        val pkgInfo = pm.getPackageArchiveInfo(apkPath, 0) ?: return null
+        val appInfo = pkgInfo.applicationInfo ?: return null
+        appInfo.sourceDir = apkPath
+        appInfo.publicSourceDir = apkPath
+        val label = appInfo.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: pkg
+        val icon = runCatching { drawableToBitmap(appInfo.loadIcon(pm)) }.getOrNull()
+        HiddenAppEntry(key, label, icon)
+    }.getOrNull()
+}
+
+private fun loadPackageEntry(context: Context, key: String, pkg: String): HiddenAppEntry {
     val pm = context.packageManager
     return runCatching {
-        @Suppress("DEPRECATION") val info = if (navigationApplications) pm.getApplicationInfo(component, 0)
-            else pm.getActivityInfo(ComponentName.unflattenFromString(component) ?: error("Invalid component"), 0)
-        val drawable = info.loadIcon(pm)
-        val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
-        drawable.setBounds(0, 0, 96, 96)
-        drawable.draw(Canvas(bitmap))
-        HiddenAppEntry(component, info.loadLabel(pm).toString(), bitmap)
-    }.getOrElse { HiddenAppEntry(component, component, null) }
+        @Suppress("DEPRECATION")
+        val info = pm.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES)
+        val label = info.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: pkg
+        val icon = runCatching { drawableToBitmap(info.loadIcon(pm)) }.getOrNull()
+        HiddenAppEntry(key, label, icon)
+    }.getOrElse {
+        loadArchivePackageEntry(context, key, pkg) ?: HiddenAppEntry(key, pkg, null)
+    }
+}
+
+private fun appEntry(context: Context, component: String, packageBased: Boolean = false): HiddenAppEntry {
+    if (packageBased) {
+        val pkg = ComponentName.unflattenFromString(component)?.packageName ?: component
+        return loadPackageEntry(context, component, pkg)
+    }
+    val cn = ComponentName.unflattenFromString(component)
+        ?: return loadPackageEntry(context, component, component)
+    val pm = context.packageManager
+    val flags = PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_UNINSTALLED_PACKAGES
+    return runCatching {
+        @Suppress("DEPRECATION")
+        val info = pm.getActivityInfo(cn, flags)
+        val rawLabel = info.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() && it != cn.className && it != component }
+        val appLabel = info.applicationInfo?.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() }
+        val icon = runCatching { drawableToBitmap(info.loadIcon(pm)) }.getOrNull()
+            ?: runCatching { info.applicationInfo?.let { drawableToBitmap(it.loadIcon(pm)) } }.getOrNull()
+        if (rawLabel != null && icon != null) {
+            HiddenAppEntry(component, rawLabel, icon)
+        } else {
+            val fallback = loadPackageEntry(context, component, cn.packageName)
+            HiddenAppEntry(component, rawLabel ?: appLabel ?: fallback.name, icon ?: fallback.icon)
+        }
+    }.getOrElse {
+        loadPackageEntry(context, component, cn.packageName)
+    }
 }
 
 private fun readLauncherApps(context: Context): List<HiddenAppEntry> {
@@ -59,11 +117,21 @@ private fun readLauncherApps(context: Context): List<HiddenAppEntry> {
     val array = org.json.JSONArray(json)
     val apps = (0 until array.length()).map { index ->
         val entry = array.getJSONObject(index)
-        val icon = entry.optString("icon").takeIf { it.isNotEmpty() }?.let {
+        val component = entry.getString("component")
+        val rawName = entry.getString("name")
+        val rawIcon = entry.optString("icon").takeIf { it.isNotEmpty() }?.let {
             val bytes = Base64.decode(it, Base64.NO_WRAP)
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        } ?: appEntry(context, entry.getString("component")).icon
-        HiddenAppEntry(entry.getString("component"), entry.getString("name"), icon, entry.getBoolean("safeHidden"))
+        }
+        val fallback = if (rawIcon == null || rawName.isBlank() || rawName == component) {
+            appEntry(context, component, packageBased = false)
+        } else null
+        HiddenAppEntry(
+            component = component,
+            name = rawName.takeIf { it.isNotBlank() && it != component } ?: fallback?.name ?: rawName,
+            icon = rawIcon ?: fallback?.icon,
+            safeHidden = entry.getBoolean("safeHidden"),
+        )
     }.distinctBy { it.component }
     val collator = Collator.getInstance(context.resources.configuration.locales[0])
     return apps.sortedWith { a, b ->
@@ -83,21 +151,68 @@ private fun readNavigationApps(context: Context, includeSystem: Boolean = false)
         }.toList()
 }
 
+private fun readRootEnvSelectableApps(context: Context): List<HiddenAppEntry> {
+    val pm = context.packageManager
+    val packages = linkedSetOf<String>()
+    @Suppress("DEPRECATION")
+    val installed = runCatching { pm.getInstalledApplications(PackageManager.MATCH_UNINSTALLED_PACKAGES) }.getOrDefault(emptyList())
+    for (app in installed) {
+        val isPureSystem = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0 && (app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+        if (isPureSystem) continue
+        val hasApk = (app.flags and ApplicationInfo.FLAG_INSTALLED) != 0 || (app.sourceDir != null && File(app.sourceDir).isFile)
+        if (hasApk) packages.add(app.packageName)
+    }
+    runRoot("cmd package list packages -3 --user current")?.lineSequence()
+        ?.map { it.trim() }
+        ?.filter { it.startsWith("package:") }
+        ?.forEach { packages.add(it.removePrefix("package:")) }
+    packages.add(context.packageName)
+    val collator = Collator.getInstance(context.resources.configuration.locales[0])
+    return packages.map { appEntry(context, it, packageBased = true) }.sortedWith { a, b ->
+        val result = collator.compare(a.name, b.name)
+        if (result == 0) a.component.compareTo(b.component) else result
+    }
+}
+
 @Composable
-internal fun HiddenAppsScreen(context: Context, onBack: () -> Unit, navigationApplications: Boolean = false, fontApplications: Boolean = false) {
+internal fun HiddenAppsScreen(
+    context: Context,
+    onBack: () -> Unit,
+    navigationApplications: Boolean = false,
+    fontApplications: Boolean = false,
+    rootEnvApps: Boolean = false,
+) {
     val preferences = remember(context) { context.settingsPrefs() }
-    val packagesKey = if (fontApplications) SystemFontMounts.PACKAGES else if (navigationApplications) AppNavigationSettings.PACKAGES else HiddenLauncherApps.COMPONENTS
-    var hidden by remember(packagesKey) { mutableStateOf(if (fontApplications) SystemFontMounts.applications(context) else if (navigationApplications) AppNavigationSettings.applications(preferences).toSet()
-        else preferences.getStringSet(packagesKey, emptySet()).orEmpty().toSet()) }
+    val packageBased = navigationApplications || fontApplications || rootEnvApps
+    val packagesKey = when {
+        fontApplications -> SystemFontMounts.PACKAGES
+        navigationApplications -> AppNavigationSettings.PACKAGES
+        rootEnvApps -> RootEnvironmentApps.PACKAGES
+        else -> HiddenLauncherApps.COMPONENTS
+    }
+    var initialized by remember(packagesKey, rootEnvApps) {
+        mutableStateOf(!rootEnvApps || preferences.contains(packagesKey))
+    }
+    var hidden by remember(packagesKey) {
+        mutableStateOf(
+            when {
+                fontApplications -> SystemFontMounts.applications(context)
+                navigationApplications -> AppNavigationSettings.applications(preferences).toSet()
+                else -> preferences.getStringSet(packagesKey, emptySet()).orEmpty().toSet()
+            }
+        )
+    }
     var picking by remember { mutableStateOf(false) }
     var showSystemApplications by remember(picking) { mutableStateOf(false) }
     var choices by remember { mutableStateOf<List<HiddenAppEntry>?>(null) }
-    var entries by remember { mutableStateOf<List<HiddenAppEntry>>(emptyList()) }
+    var entries by remember(packagesKey) { mutableStateOf<List<HiddenAppEntry>?>(null) }
     val listState = rememberLazyListState()
     val listScroll = rememberSettingsListScroll(listState)
-    fun save(components: Set<String>) {
+    fun save(components: Set<String>, autoEnable: Boolean = false) {
         val editor = preferences.edit().putStringSet(packagesKey, components)
-        if (!navigationApplications && !fontApplications) editor.putBoolean(HiddenLauncherApps.ENABLED, true)
+        if (autoEnable && !navigationApplications && !fontApplications) {
+            editor.putBoolean(if (rootEnvApps) RootEnvironmentApps.ENABLED else HiddenLauncherApps.ENABLED, true)
+        }
         if (editor.commit()) {
             hidden = components
             if (fontApplications) SystemFontMounts.applicationsChanged(context)
@@ -105,21 +220,56 @@ internal fun HiddenAppsScreen(context: Context, onBack: () -> Unit, navigationAp
         } else Toast.makeText(context, context.getString(R.string.ui_save_failed), Toast.LENGTH_SHORT).show()
     }
     BackHandler(enabled = picking) { picking = false }
-    LaunchedEffect(hidden) {
-        entries = withContext(Dispatchers.IO) { hidden.sorted().map { appEntry(context, it, navigationApplications || fontApplications) } }
+    LaunchedEffect(packagesKey, rootEnvApps) {
+        if (rootEnvApps && !preferences.contains(packagesKey)) {
+            val defaults = withContext(Dispatchers.IO) {
+                RootEnvironmentApps.ensureInitialized(context, preferences)
+            }
+            hidden = defaults
+            initialized = true
+            SettingsProvider.notifySettingsChanged(context)
+        }
+    }
+    LaunchedEffect(hidden, initialized) {
+        if (!initialized) {
+            entries = null
+            return@LaunchedEffect
+        }
+        entries = withContext(Dispatchers.IO) {
+            val collator = Collator.getInstance(context.resources.configuration.locales[0])
+            hidden.map { appEntry(context, it, packageBased) }.sortedWith { a, b ->
+                val result = collator.compare(a.name, b.name)
+                if (result == 0) a.component.compareTo(b.component) else result
+            }
+        }
     }
     LaunchedEffect(picking, showSystemApplications) {
         listState.scrollToItem(0)
         if (picking) {
             choices = null
-            val result = withContext(Dispatchers.IO) { runCatching { if (navigationApplications || fontApplications) readNavigationApps(context, includeSystem = fontApplications && showSystemApplications) else readLauncherApps(context) } }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    when {
+                        rootEnvApps -> readRootEnvSelectableApps(context)
+                        navigationApplications || fontApplications -> readNavigationApps(context, includeSystem = fontApplications && showSystemApplications)
+                        else -> readLauncherApps(context)
+                    }
+                }
+            }
             choices = result.getOrDefault(emptyList())
             if (result.isFailure) Toast.makeText(context, context.getString(R.string.ui_read_apps_failed), Toast.LENGTH_SHORT).show()
         }
     }
     Scaffold(topBar = {
         SettingsTopAppBar(
-            title = if (picking) context.getString(R.string.ui_select_apps) else context.getString(if (fontApplications) R.string.ui_system_font_mount_apps else if (navigationApplications) R.string.ui_navigation_apps else R.string.ui_fully_hidden_apps),
+            title = if (picking) context.getString(R.string.ui_select_apps) else context.getString(
+                when {
+                    fontApplications -> R.string.ui_system_font_mount_apps
+                    navigationApplications -> R.string.ui_navigation_apps
+                    rootEnvApps -> R.string.ui_hide_root_env
+                    else -> R.string.ui_fully_hidden_apps
+                }
+            ),
             scrollBehavior = listScroll.appBar,
             navigationIcon = {
                 IconButton(onClick = { if (picking) picking = false else onBack() }) {
@@ -143,6 +293,7 @@ internal fun HiddenAppsScreen(context: Context, onBack: () -> Unit, navigationAp
             if (fontApplications) item { SettingsSmallTitle(context.getString(if (!picking) R.string.ui_system_font_mount_apps
                 else if (showSystemApplications) R.string.ui_font_all_apps else R.string.ui_non_system_apps)) }
             if (navigationApplications) item { SettingsSmallTitle(context.getString(if (picking) R.string.ui_non_system_apps else R.string.ui_navigation_apps)) }
+            if (rootEnvApps) item { SettingsSmallTitle(context.getString(if (picking) R.string.ui_non_system_apps else R.string.ui_hide_root_env_apps_list)) }
             val current = if (picking) choices?.filter { it.component !in hidden } else entries
             when {
                 current == null -> item { SettingsSmallTitle(context.getString(R.string.ui_loading)) }
@@ -160,10 +311,10 @@ internal fun HiddenAppsScreen(context: Context, onBack: () -> Unit, navigationAp
                                     if (index > 0) SettingsItemDivider()
                                     HiddenAppRow(app, picking,
                                         removeLabel = context.getString(if (navigationApplications || fontApplications) R.string.ui_remove_app else R.string.ui_unhide),
-                                        onAdd = { save(hidden + app.component); picking = false },
+                                        onAdd = { save(hidden + app.component, autoEnable = true); picking = false },
                                         onRemove = { save(hidden - app.component) },
                                         onOpen = {
-                                            val launch = if (navigationApplications || fontApplications) context.packageManager.getLaunchIntentForPackage(app.component)
+                                            val launch = if (packageBased) context.packageManager.getLaunchIntentForPackage(app.component)
                                             else ComponentName.unflattenFromString(app.component)?.let {
                                                 android.content.Intent(android.content.Intent.ACTION_MAIN)
                                                     .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
@@ -171,7 +322,7 @@ internal fun HiddenAppsScreen(context: Context, onBack: () -> Unit, navigationAp
                                             }
                                             if (launch == null || runCatching { context.startActivity(launch); true }.getOrDefault(false).not())
                                                 Toast.makeText(context, context.getString(R.string.ui_cannot_open_app), Toast.LENGTH_SHORT).show()
-                                        }, packageName = if (navigationApplications || fontApplications) app.component else ComponentName.unflattenFromString(app.component)?.packageName)
+                                        }, packageName = if (packageBased) app.component else ComponentName.unflattenFromString(app.component)?.packageName)
                                 }
                             }
                         }

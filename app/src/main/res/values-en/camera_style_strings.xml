@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="camera_group">Camera</string>
+    <string name="camera_find_light_style">Camera UI texture light effect</string>
+    <string name="camera_hasselblad_orange_ui">Camera Hasselblad orange UI</string>
+    <string name="camera_style_default">Unchanged</string>
+    <string name="camera_style_enabled">On</string>
+    <string name="camera_style_disabled">Off</string>
+</resources>

@@ -220,4 +220,15 @@
     <string name="ui_system_monet_oled_black">系統級 Monet 純黑配色</string>
     <string name="ui_system_monet_oled_black_subtitle">開啟後將無法更換系統主題色</string>
     <string name="ui_system_monet_oled_black_failed">修改失敗：%1$s</string>
+    <string name="ui_hide_root_env">隱藏 Root 環境</string>
+    <string name="ui_hide_root_env_apps">對其他應用程式隱藏 Root 環境應用程式</string>
+    <string name="ui_hide_root_env_apps_list">隱藏的 Root 環境應用程式清單</string>
+    <string name="ui_corepatch_group">核心破解 - 相對安全的基礎版本</string>
+    <string name="ui_corepatch_bypass_downgrade">允許降級安裝應用程式</string>
+    <string name="ui_corepatch_bypass_signature">停用安裝/覆蓋/共用使用者簽章驗證</string>
+    <string name="ui_corepatch_disable_verification_agent">停用 Play 安全防護掃描與開發者驗證</string>
+    <string name="ui_device_rights_group">裝置權利</string>
+    <string name="ui_disable_flag_secure">反停用截圖與錄影</string>
+    <string name="ui_block_screenshot_events">禁止應用程式取得截圖事件</string>
+    <string name="ui_hide_dev_usb_debug">隱藏開發人員與有線/無線偵錯狀態</string>
 </resources>

@@ -45,11 +45,17 @@ internal object MonetBlack {
 class MonetBlackBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action !in setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) return
-        if (!MonetBlack.enabled(context)) return
+        val monetEnabled = MonetBlack.enabled(context)
+        val usbEnhanceEnabled = context.settingsPrefs()
+            .getBoolean(com.rikumi.colorosmod.hooks.DeviceRightsHooks.KEY_HIDE_DEV_USB_DEBUG, false)
+        if (!monetEnabled && !usbEnhanceEnabled) return
         val result = goAsync()
         Thread {
-            try { MonetBlack.resume(context.applicationContext) }
-            catch (error: Exception) { android.util.Log.e("MonetBlack", "Cannot restore system Monet palette", error) }
+            try {
+                if (monetEnabled) MonetBlack.resume(context.applicationContext)
+                if (usbEnhanceEnabled) UsbDebugEnhanceManager.ensure(context.applicationContext)
+            }
+            catch (error: Exception) { android.util.Log.e("MonetBlack", "Cannot restore boot settings", error) }
             finally { result.finish() }
         }.start()
     }

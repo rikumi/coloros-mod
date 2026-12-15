@@ -220,4 +220,15 @@
     <string name="ui_system_monet_oled_black">System-wide Monet pure black palette</string>
     <string name="ui_system_monet_oled_black_subtitle">The system theme color cannot be changed while enabled</string>
     <string name="ui_system_monet_oled_black_failed">Could not apply palette: %1$s</string>
+    <string name="ui_hide_root_env">Hide root environment</string>
+    <string name="ui_hide_root_env_apps">Hide root environment apps from other apps</string>
+    <string name="ui_hide_root_env_apps_list">Hidden root environment app list</string>
+    <string name="ui_corepatch_group">Core Patch - safe basic edition</string>
+    <string name="ui_corepatch_bypass_downgrade">Allow app downgrades</string>
+    <string name="ui_corepatch_bypass_signature">Disable install, overwrite, and shared-user signature verification</string>
+    <string name="ui_corepatch_disable_verification_agent">Disable Play Protect scanning and developer verification</string>
+    <string name="ui_device_rights_group">Device rights</string>
+    <string name="ui_disable_flag_secure">Disable FLAG_SECURE</string>
+    <string name="ui_block_screenshot_events">Block screenshot and recording detection</string>
+    <string name="ui_hide_dev_usb_debug">Hide developer options and USB/wireless debugging</string>
 </resources>

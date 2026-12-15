@@ -76,6 +76,12 @@ public class SettingsProvider extends ContentProvider {
                 if (pkg instanceof String) out.put(AppNavigationSettings.PREFIX + pkg, 1);
             }
         }
+        Object rootEnvPackages = all.get(RootEnvironmentApps.PACKAGES);
+        if (rootEnvPackages instanceof java.util.Set<?>) {
+            for (Object pkg : (java.util.Set<?>) rootEnvPackages) {
+                if (pkg instanceof String) out.put(RootEnvironmentApps.PREFIX + pkg, 1);
+            }
+        }
         return out;
     }
 
