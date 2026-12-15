@@ -22,15 +22,11 @@ final class ColorOsCurrentIconMask {
             parser = Xml.newPullParser(); parser.setInput(stream, "UTF-8");
         }
         String back = null, mask = null, upon = null;
-        float scale = 1f;
         try {
             for (int event = parser.getEventType(); event != XmlPullParser.END_DOCUMENT; event = parser.next()) {
                 if (event != XmlPullParser.START_TAG) continue;
                 String tag = parser.getName().toLowerCase(java.util.Locale.ROOT);
-                if (tag.equals("scale")) {
-                    String factor = parser.getAttributeValue(null, "factor");
-                    if (factor != null) scale = Float.parseFloat(factor);
-                } else if (tag.equals("iconback") || tag.equals("iconmask") || tag.equals("iconupon")) {
+                if (tag.equals("iconback") || tag.equals("iconmask") || tag.equals("iconupon")) {
                     String image = parser.getAttributeValue(null, "img1");
                     if (image == null && parser.getAttributeCount() > 0) image = parser.getAttributeValue(0);
                     if (tag.equals("iconback")) back = image;
@@ -42,12 +38,11 @@ final class ColorOsCurrentIconMask {
             if (stream != null) stream.close();
             if (parser instanceof android.content.res.XmlResourceParser xml) xml.close();
         }
-        if (!Float.isFinite(scale) || scale <= 0f) scale = 1f;
         Bitmap foreground = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(foreground);
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        float inset = size * (1f - scale) / 2f;
-        canvas.drawBitmap(base, null, new RectF(inset, inset, size - inset, size - inset), paint);
+        // Apply only the active icon pack's mask/back/upon layers without its <scale> factor.
+        canvas.drawBitmap(base, null, new RectF(0f, 0f, size, size), paint);
         Bitmap maskBitmap = layer(resources, pack, mask, size);
         if (maskBitmap != null) {
             paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));

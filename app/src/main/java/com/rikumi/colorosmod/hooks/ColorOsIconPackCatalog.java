@@ -33,6 +33,11 @@ final class ColorOsIconPackCatalog {
         @Override protected int sizeOf(String key, Bitmap value) { return value.getAllocationByteCount(); }
     };
 
+    static String currentPack(Context ctx) {
+        String current = android.provider.Settings.System.getString(ctx.getContentResolver(), "icon_pack_name");
+        return current == null || current.isBlank() ? null : current.trim();
+    }
+
     List<Pack> packs(Context ctx) throws Exception {
         PackageManager pm = ctx.getPackageManager();
         LinkedHashMap<String, Pack> found = new LinkedHashMap<>();
@@ -44,6 +49,14 @@ final class ColorOsIconPackCatalog {
                 String pkg = info.activityInfo.packageName;
                 found.putIfAbsent(pkg, new Pack(pkg,
                         info.activityInfo.applicationInfo.loadLabel(pm).toString()));
+            }
+        }
+        String active = currentPack(ctx);
+        if (active != null && !found.containsKey(active)) {
+            try {
+                android.content.pm.ApplicationInfo info = pm.getApplicationInfo(active, 0);
+                found.put(active, new Pack(active, info.loadLabel(pm).toString()));
+            } catch (PackageManager.NameNotFoundException ignored) {
             }
         }
         ArrayList<Pack> result = new ArrayList<>(found.values());
@@ -183,8 +196,8 @@ final class ColorOsIconPackCatalog {
             images.put(systemKey, shaped);
             return shaped;
         }
-        String current = android.provider.Settings.System.getString(ctx.getContentResolver(), "icon_pack_name");
-        if (current == null || current.isBlank()) return bitmap(ctx, pkg, name, size, false);
+        String current = currentPack(ctx);
+        if (current == null) return bitmap(ctx, pkg, name, size, false);
         String key = pkg + ":" + name + ":" + size + ":mask:" + current;
         Bitmap cached = images.get(key);
         if (cached != null) return cached;
@@ -200,8 +213,8 @@ final class ColorOsIconPackCatalog {
 
     Bitmap maskBitmap(Context ctx, Bitmap base, int size, boolean mask) throws Exception {
         if (mask) {
-            String current = android.provider.Settings.System.getString(ctx.getContentResolver(), "icon_pack_name");
-            if (current != null && !current.isBlank()) {
+            String current = currentPack(ctx);
+            if (current != null) {
                 try {
                     Bitmap result = ColorOsCurrentIconMask.apply(ctx, base, size, current);
                     result.setDensity(ctx.getResources().getDisplayMetrics().densityDpi);

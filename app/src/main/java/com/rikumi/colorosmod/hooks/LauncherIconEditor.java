@@ -341,10 +341,22 @@ final class LauncherIconEditor {
             try { choosePack(packs, available, adapter.pack, loadPack); }
             catch (Exception error) { error(string(com.rikumi.colorosmod.R.string.icon_editor_open_error), error); }
         });
-        int selected = 0;
-        for (int index = 0; index < available.size(); index++)
-            if (available.get(index).pkg().equals(previousPack)) { selected = index; break; }
+        int selected = defaultPackIndex(available, ColorOsIconPackCatalog.currentPack(ctx), previousPack);
         loadPack.accept(selected);
+    }
+
+    static int defaultPackIndex(List<ColorOsIconPackCatalog.Pack> available, String currentPack, String previousPack) {
+        if (currentPack != null && !currentPack.isBlank()) {
+            for (int index = 0; index < available.size(); index++) {
+                if (available.get(index).pkg().equals(currentPack)) return index;
+            }
+        }
+        if (previousPack != null && !previousPack.isBlank()) {
+            for (int index = 0; index < available.size(); index++) {
+                if (available.get(index).pkg().equals(previousPack)) return index;
+            }
+        }
+        return 0;
     }
 
     private void choosePack(View anchor, List<ColorOsIconPackCatalog.Pack> available, ColorOsIconPackCatalog.Pack selected,
