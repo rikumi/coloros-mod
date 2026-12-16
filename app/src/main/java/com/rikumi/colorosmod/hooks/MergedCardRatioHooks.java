@@ -124,6 +124,7 @@ public final class MergedCardRatioHooks {
                             int size = updateIconSize(icon);
 
                             p.args[0] = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY);
+                            p.args[1] = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY);
                             if (icon.getParent() instanceof View frame && frame.getParent() instanceof View tile
                                     && highlightClass.isInstance(tile)) {
                                 // 图形本身放大，仍在原来的宽容器内居中，避免挤到卡片左边缘。
@@ -328,7 +329,10 @@ public final class MergedCardRatioHooks {
                         }
                         if (maxHeight > 0) changed |= height(sliders, maxHeight + sliders.getPaddingTop() + sliders.getPaddingBottom());
                     }
-                    cardScales.put(root, calculateCardScale(root));
+                    float scale = calculateCardScale(root);
+                    Float previousScale = cardScales.put(root, scale);
+                    if (previousScale == null || Math.abs(previousScale - scale) > 1e-4f)
+                        MergedTileGridHooks.onCardScaleChanged(root);
                     changed |= applyGeometryIfNeeded(root);
                     if (changed) remeasure(root, p);
                 }
@@ -579,6 +583,41 @@ public final class MergedCardRatioHooks {
         return size;
     }
 
+    private static boolean syncIconSize(View icon, View stopAncestor) {
+        int current = nativeIconSize(icon);
+        float scaleX = icon.getScaleX(), scaleY = icon.getScaleY();
+        int target = updateIconSize(icon);
+        boolean highlight = icon.getParent() instanceof View frame
+                && frame.getParent() instanceof View tile && highlightClass.isInstance(tile);
+        boolean childMismatch = icon instanceof ViewGroup group && group.getChildCount() > 0
+                && group.getChildAt(0).getMeasuredHeight() > 0
+                && group.getChildAt(0).getMeasuredHeight() != target;
+        boolean sizeMismatch = current != target
+                || (icon.getMeasuredHeight() > 0 && icon.getMeasuredHeight() != target)
+                || (!highlight && icon.getMeasuredWidth() > 0 && icon.getMeasuredWidth() != target)
+                || childMismatch;
+        if (sizeMismatch) {
+            for (View currentView = icon; currentView != null && currentView != stopAncestor;
+                    currentView = currentView.getParent() instanceof View parent ? parent : null) {
+                currentView.forceLayout();
+            }
+            return true;
+        }
+        return scaleX != icon.getScaleX() || scaleY != icon.getScaleY();
+    }
+
+    static void syncTileIcon(View tile) {
+        if (normalTileClass == null || !normalTileClass.isInstance(tile) || !ratioEnabled(tile)) return;
+        View icon = field(tile, "mIcon");
+        if (icon != null && iconClass.isInstance(icon) && syncIconSize(icon, tile)) {
+            tile.forceLayout();
+        }
+    }
+
+    static void invalidateGeometry(ViewGroup root) {
+        if (root != null) geometryPasses.remove(root);
+    }
+
     private static IconTransform rememberIconTransform(View view) {
         IconTransform original = iconTransforms.get(view);
         if (original == null) { original = new IconTransform(view); iconTransforms.put(view, original); }
@@ -606,18 +645,51 @@ public final class MergedCardRatioHooks {
         if (grid != null) {
             WeakReference<ViewGroup> cached = gridCards.get(grid);
             root = cached != null ? cached.get() : null;
-            if (root == null || root.getRootView() != grid.getRootView()) {
+            if (!isUsableCardHost(root, grid)) {
                 root = null;
+                ViewGroup fallback = null;
                 for (ViewGroup candidate : hosts.keySet()) {
-                    if (candidate != null && candidate.getRootView() == grid.getRootView()) {
-                        root = candidate; gridCards.put(grid, new WeakReference<>(candidate)); break;
+                    if (candidate == null || candidate.getRootView() != grid.getRootView()) continue;
+                    if (isUsableCardHost(candidate, grid)) {
+                        root = candidate;
+                        gridCards.put(grid, new WeakReference<>(candidate));
+                        break;
                     }
+                    if (fallback == null && contentWidth(candidate) > 0) fallback = candidate;
+                }
+                if (root == null && fallback != null) {
+                    root = fallback;
+                    gridCards.put(grid, new WeakReference<>(fallback));
                 }
             }
         }
-        if (root == null) return 1f;
-        Float scale = cardScales.get(root);
-        return scale != null ? scale : calculateCardScale(root);
+        if (root != null) {
+            Float scale = cardScales.get(root);
+            if (scale != null) return scale;
+            if (contentWidth(root) > 0) return calculateCardScale(root);
+        }
+        return grid != null ? calculateGridCardScale(grid) : 1f;
+    }
+
+    private static boolean isUsableCardHost(ViewGroup candidate, ViewGroup grid) {
+        return candidate != null && candidate.isAttachedToWindow()
+                && candidate.getRootView() == grid.getRootView()
+                && (cardScales.containsKey(candidate) || contentWidth(candidate) > 0);
+    }
+
+    private static float calculateGridCardScale(ViewGroup grid) {
+        int width = MergedTileGridHooks.contentWidth(grid);
+        if (width <= 0) width = contentWidth(grid);
+        if (width <= 0) return 1f;
+        int gap = Math.round(width * gapFraction(grid));
+        float column = grid.getResources().getConfiguration().smallestScreenWidthDp >= 600
+                && !MergedSplitShadeHooks.phoneLayout(grid)
+                ? (width - 5f * gap) / 6f
+                : (width - 3f * gap) / 4f;
+        android.content.res.Resources resources = MergedLandscapeHooks.resources(grid);
+        int id = resources.getIdentifier("qs_footer_hl_tile_height_with_volume", "dimen", "com.android.systemui");
+        int reference = id != 0 ? resources.getDimensionPixelSize(id) : 0;
+        return column > 0 && reference > 0 ? column / reference : 1f;
     }
 
     private static float calculateCardScale(ViewGroup root) {
@@ -701,6 +773,9 @@ public final class MergedCardRatioHooks {
 
     private static boolean applyGeometry(View view, ViewGroup root) {
         boolean changed = false;
+        if (iconClass.isInstance(view)) {
+            changed |= syncIconSize(view, root);
+        }
         if (view instanceof ImageView && !isTileSurface(view)) {
             // 图片图标仅调整绘制大小，保留布局及触摸区域；QSIconView 自行调整 iconSizePx。
             View ancestor = view;

@@ -214,6 +214,7 @@ final class MergedTileGridHooks {
                         View tile = root.getChildAt(i);
                         if (tile.getVisibility() == View.GONE) continue;
                         if (!header) widenLabel(root, tile, size);
+                        MergedCardRatioHooks.syncTileIcon(tile);
                         tile.measure(spec, heightSpec);
                         if (reorder) previous = (View) XposedHelpers.callMethod(tile, "updateAccessibilityOrder", previous);
                     }
@@ -407,6 +408,24 @@ final class MergedTileGridHooks {
             ancestor = ancestor.getParent() instanceof View parent ? parent : null;
         }
         return null;
+    }
+    static int contentWidth(ViewGroup root) {
+        Original original = hosts.get(root);
+        return original != null ? original.contentWidth : 0;
+    }
+
+    static void onCardScaleChanged(ViewGroup cards) {
+        if (cards == null) return;
+        View windowRoot = cards.getRootView();
+        for (ViewGroup grid : new ArrayList<>(hosts.keySet())) {
+            if (grid == null || grid.getRootView() != windowRoot) continue;
+            MergedCardRatioHooks.invalidateGeometry(grid);
+            grid.post(() -> {
+                if (!grid.isAttachedToWindow()) return;
+                MergedCardRatioHooks.invalidateGeometry(grid);
+                grid.requestLayout();
+            });
+        }
     }
     static Float surfaceScale(View view) {
         ViewGroup root = root(view);
@@ -623,6 +642,7 @@ final class MergedTileGridHooks {
             }
         }
         for (ViewGroup root : new ArrayList<>(hosts.keySet())) if (root != null) {
+            MergedCardRatioHooks.invalidateGeometry(root);
             if (!MergedCardRatioHooks.ratioEnabled(root)) restore(root);
             root.requestLayout();
         }
