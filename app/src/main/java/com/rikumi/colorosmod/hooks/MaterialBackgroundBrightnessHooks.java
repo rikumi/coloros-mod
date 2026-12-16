@@ -3,6 +3,7 @@ package com.rikumi.colorosmod.hooks;
 import static com.rikumi.colorosmod.XposedInit.*;
 
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.drawable.Drawable;
@@ -99,7 +100,7 @@ final class MaterialBackgroundBrightnessHooks {
                         @SuppressWarnings("unchecked")
                         List<Object> nativeParams = (List<Object>) rawList;
                         float[] affine = new float[2];
-                        ArrayList<Object> replaced = buildTileParams(nativeParams, affine);
+                        ArrayList<Object> replaced = buildTileParams(nativeParams, -1f, affine);
                         if (replaced != null && affine[0] >= 0f) {
                             p.setObjectExtra("cm_tile_affine", affine);
                             p.setObjectExtra("cm_tile_fallback", nativeParams);
@@ -308,7 +309,7 @@ final class MaterialBackgroundBrightnessHooks {
             return;
         }
         float[] affine = new float[]{-1f, 0f};
-        ArrayList<Object> params = buildTileParams(nativeParams, filterEnabled ? affine : null);
+        ArrayList<Object> params = buildTileParams(nativeParams, blurAmount, filterEnabled ? affine : null);
         boolean replacedGlass = filterEnabled && affine[0] >= 0f;
         if (params != null) {
             submitShaderParams(drawable, params);
@@ -317,7 +318,7 @@ final class MaterialBackgroundBrightnessHooks {
             TileBackgroundSaturationHooks.applyGlass(drawable, affine[0], affine[1], true, false);
             if (!TileBackgroundSaturationHooks.isAvailable()) {
                 ArrayList<Object> fallback = adjustColors
-                        ? buildTileParams(nativeParams, null)
+                        ? buildTileParams(nativeParams, blurAmount, null)
                         : new ArrayList<>(nativeParams);
                 if (fallback != null) submitShaderParams(drawable, fallback);
             } else {
@@ -339,7 +340,7 @@ final class MaterialBackgroundBrightnessHooks {
         }
     }
 
-    private static ArrayList<Object> buildTileParams(List<Object> nativeParams, float[] outAffine) {
+    private static ArrayList<Object> buildTileParams(List<Object> nativeParams, float blurAmount, float[] outAffine) {
         if (nativeParams.size() < 4) return null;
         Object p2 = nativeParams.get(2);
         Object p3 = nativeParams.get(3);
@@ -353,6 +354,22 @@ final class MaterialBackgroundBrightnessHooks {
         }
         ArrayList<Object> params = new ArrayList<>(nativeParams);
         if (outAffine != null && mode2 == 5 && mode3 == 3) {
+            // Align tile underlay (layers 0-1) with the control center background dim mapping
+            // before running the saturation filter so dimmed colors do not resurface brightly.
+            if (readBoolCached(KEY_QS_SCRIM_TRANSLUCENT_ENABLED, false)) {
+                int scrimBrightness = Math.max(0, Math.min(20,
+                        readIntCached(KEY_QS_SCRIM_BRIGHTNESS, QS_SCRIM_BRIGHTNESS_DEFAULT)));
+                int gray = Math.round(scrimBrightness * QS_SCRIM_LUMIN_MAX / 20f);
+                int dimAlpha;
+                if (blurAmount >= 0f) {
+                    dimAlpha = Math.round(0x99 * Math.max(0f, Math.min(1f, blurAmount)));
+                } else {
+                    int nativeA0 = Color.alpha((Integer) XposedHelpers.callMethod(nativeParams.get(0), "getColor"));
+                    dimAlpha = nativeA0 <= 0 ? 0 : Math.min(0x99, Math.round(nativeA0 * (0x99 / 156f)));
+                }
+                params.set(0, XposedHelpers.newInstance(shaderParam, 1, Color.argb(dimAlpha, gray, gray, gray)));
+                params.set(1, XposedHelpers.newInstance(shaderParam, 0, 0));
+            }
             float[] computed = TileBackgroundEnhancement.computeGlassAffine(color2, color3);
             outAffine[0] = computed[0];
             outAffine[1] = computed[1];
@@ -586,6 +603,8 @@ final class MaterialBackgroundBrightnessHooks {
         String settings = (readBoolCached("qs_bg_brightness_enabled", false) ? "on:" + percent("qs_bg_brightness_percent", 75) : "off")
                 + ":" + (readBoolCached("qs_bg_opacity_enabled", false) ? "on:" + tileOpacityPercent() : "off")
                 + ":" + (TileBackgroundSaturationHooks.isEnabled() ? "on:" + TileBackgroundSaturationHooks.currentPercent() : "off")
+                + ":" + (readBoolCached(KEY_QS_SCRIM_TRANSLUCENT_ENABLED, false)
+                    ? "on:" + readIntCached(KEY_QS_SCRIM_BRIGHTNESS, QS_SCRIM_BRIGHTNESS_DEFAULT) : "off")
                 + ":" + (readBoolCached(NotificationBackgroundBrightnessHooks.ENABLED, false)
                     ? "on:" + NotificationBackgroundBrightnessHooks.brightnessPercent() : "off")
                 + ":" + (readBoolCached(NotificationBackgroundBrightnessHooks.OPACITY_ENABLED, false)

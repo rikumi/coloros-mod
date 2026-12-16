@@ -10,10 +10,10 @@ import java.lang.reflect.Proxy;
 public final class TileBackgroundEnhancement {
     public static final String ENABLED = "qs_bg_enhancement_enabled";
     public static final String VALUE = "qs_bg_enhancement_percent";
-    public static final int MIN = 200;
-    public static final int DEFAULT = 300;
-    public static final int MAX = 400;
-    public static final String EFFECT = "colorosmodQsTileSaturationV3";
+    public static final int MIN = 100;
+    public static final int DEFAULT = 200;
+    public static final int MAX = 300;
+    public static final String EFFECT = "colorosmodQsTileSaturationV4";
     private static final String UNIFORM = "u_cmQsTileGlass";
     private static final String HEADER_UNIFORM = "\nuniform float4 " + UNIFORM + ";\n";
     private static final String CORRECTION = """
@@ -21,13 +21,13 @@ public final class TileBackgroundEnhancement {
             {
                 if (u_cmQsTileGlass.z > 0.5) {
                     float3 cmPanel = clamp(float3(outputCol.rgb), 0.0, 1.0);
-                    float3 cmGlass = clamp(cmPanel * u_cmQsTileGlass.x + float3(u_cmQsTileGlass.y), 0.0, 1.0);
-                    float cmLuma = dot(cmGlass, float3(0.2126, 0.7152, 0.0722));
-                    outputCol.rgb = half3(clamp(mix(float3(cmLuma), cmGlass, u_cmQsTileGlass.w), 0.0, 1.0));
+                    float cmPanelLuma = dot(cmPanel, float3(0.2126, 0.7152, 0.0722));
+                    float3 cmPanelSat = clamp(mix(float3(cmPanelLuma), cmPanel, u_cmQsTileGlass.w), 0.0, 1.0);
+                    outputCol.rgb = half3(clamp(cmPanelSat * u_cmQsTileGlass.x + float3(u_cmQsTileGlass.y), 0.0, 1.0));
                     float3 cmRawPanel = clamp(float3(rawCol.rgb), 0.0, 1.0);
-                    float3 cmRawGlass = clamp(cmRawPanel * u_cmQsTileGlass.x + float3(u_cmQsTileGlass.y), 0.0, 1.0);
-                    float cmRawLuma = dot(cmRawGlass, float3(0.2126, 0.7152, 0.0722));
-                    rawCol.rgb = half3(clamp(mix(float3(cmRawLuma), cmRawGlass, u_cmQsTileGlass.w), 0.0, 1.0));
+                    float cmRawLuma = dot(cmRawPanel, float3(0.2126, 0.7152, 0.0722));
+                    float3 cmRawSat = clamp(mix(float3(cmRawLuma), cmRawPanel, u_cmQsTileGlass.w), 0.0, 1.0);
+                    rawCol.rgb = half3(clamp(cmRawSat * u_cmQsTileGlass.x + float3(u_cmQsTileGlass.y), 0.0, 1.0));
                 }
             }
             """;
@@ -36,7 +36,7 @@ public final class TileBackgroundEnhancement {
         return Math.max(MIN, Math.min(MAX, percent));
     }
 
-    /** 200% = 2.0x, 300% = 3.0x (default), 400% = 4.0x. */
+    /** 100% = 1.0x, 200% = 2.0x (default), 300% = 3.0x. */
     public static float saturationGain(int percent) {
         return clamp(percent) / 100f;
     }
