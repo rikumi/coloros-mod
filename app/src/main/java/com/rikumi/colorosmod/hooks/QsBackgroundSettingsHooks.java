@@ -14,11 +14,13 @@ final class QsBackgroundSettingsHooks {
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static final Map<Object, Settings> controllers = Collections.synchronizedMap(new WeakHashMap<>());
     private static boolean active = true;
-    private record Settings(boolean enabled, int brightness) { }
+    private record Settings(boolean enabled, int brightness, boolean blurRadiusEnabled, int blurRadius) { }
 
     private static Settings settings() {
         return new Settings(active && readBoolCached(KEY_QS_SCRIM_TRANSLUCENT_ENABLED, false),
-                readIntCached(KEY_QS_SCRIM_BRIGHTNESS, QS_SCRIM_BRIGHTNESS_DEFAULT));
+                readIntCached(KEY_QS_SCRIM_BRIGHTNESS, QS_SCRIM_BRIGHTNESS_DEFAULT),
+                active && readBoolCached(KEY_QS_BLUR_RADIUS_ENABLED, false),
+                readIntCached(KEY_QS_BLUR_RADIUS, QS_BLUR_RADIUS_DEFAULT));
     }
 
     static boolean active() { return active; }

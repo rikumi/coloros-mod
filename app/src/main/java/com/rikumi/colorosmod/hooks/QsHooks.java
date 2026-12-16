@@ -422,14 +422,25 @@ public final class QsHooks {
                     };
             NotificationLayoutCompat.optionalHook(exImpClass, "refreshBehindDrawable", updateRadius);
             NotificationLayoutCompat.optionalHook(exImpClass, "updateBehindMixConfig", updateRadius);
+            Class<?> qsBlurProvider = XposedHelpers.findClassIfExists(
+                    "com.oplusos.systemui.common.util.QSBlurConfigProvider", lpparam.classLoader);
+            if (qsBlurProvider != null) {
+                NotificationLayoutCompat.optionalHook(qsBlurProvider, "getDefaultBlurRadius", new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        if (QsBackgroundSettingsHooks.active() && readBoolCached(KEY_QS_BLUR_RADIUS_ENABLED, false)) {
+                            param.setResult(qsBackgroundBlurRadius());
+                        }
+                    }
+                });
+            }
             log("HOOK OK ScrimControllerExImp background writers (qs_blur_radius)");
         } catch (Throwable t) {
             log("HOOK FAIL refreshBehindDrawable :: " + Log.getStackTraceString(t));
         }
     }
 
-    private static int qsBackgroundBlurRadius() {
-        int value = readInt(KEY_QS_BLUR_RADIUS, QS_BLUR_RADIUS_DEFAULT);
+    static int qsBackgroundBlurRadius() {
+        int value = readIntCached(KEY_QS_BLUR_RADIUS, QS_BLUR_RADIUS_DEFAULT);
         return Math.max(0, Math.min(QS_BLUR_RADIUS_MAX, value)) * QS_BLUR_RADIUS_SCALE;
     }
 

@@ -10,9 +10,9 @@ import java.lang.reflect.Proxy;
 public final class TileBackgroundEnhancement {
     public static final String ENABLED = "qs_bg_enhancement_enabled";
     public static final String VALUE = "qs_bg_enhancement_percent";
-    public static final int MIN = 100;
-    public static final int DEFAULT = 200;
-    public static final int MAX = 300;
+    public static final int MIN = 200;
+    public static final int DEFAULT = 400;
+    public static final int MAX = 600;
     public static final String EFFECT = "colorosmodQsTileSaturationV4";
     private static final String UNIFORM = "u_cmQsTileGlass";
     private static final String HEADER_UNIFORM = "\nuniform float4 " + UNIFORM + ";\n";
@@ -36,7 +36,7 @@ public final class TileBackgroundEnhancement {
         return Math.max(MIN, Math.min(MAX, percent));
     }
 
-    /** 100% = 1.0x, 200% = 2.0x (default), 300% = 3.0x. */
+    /** 200% = 2.0x, 400% = 4.0x (default), 600% = 6.0x. */
     public static float saturationGain(int percent) {
         return clamp(percent) / 100f;
     }

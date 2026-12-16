@@ -3,7 +3,6 @@ package com.rikumi.colorosmod.hooks;
 import static com.rikumi.colorosmod.XposedInit.*;
 
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.drawable.Drawable;
@@ -32,6 +31,8 @@ final class MaterialBackgroundBrightnessHooks {
     private static final WeakHashMap<Object, Boolean> tileDrawableState = new WeakHashMap<>();
     private static final WeakHashMap<Object, float[]> tileDrawableAffine = new WeakHashMap<>();
     private static final WeakHashMap<Object, Boolean> activeSliderProxies = new WeakHashMap<>();
+    private static final WeakHashMap<Object, Integer> nativeTileBlurRadius = new WeakHashMap<>();
+    private static final int DEFAULT_NATIVE_TILE_BLUR_RADIUS = 250;
     private static final ThreadLocal<Boolean> applyingParams = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private static final WeakHashMap<Object, Boolean> notificationProxies = new WeakHashMap<>();
     private static final WeakHashMap<Drawable, Boolean> solidTiles = new WeakHashMap<>();
@@ -100,7 +101,7 @@ final class MaterialBackgroundBrightnessHooks {
                         @SuppressWarnings("unchecked")
                         List<Object> nativeParams = (List<Object>) rawList;
                         float[] affine = new float[2];
-                        ArrayList<Object> replaced = buildTileParams(nativeParams, -1f, affine);
+                        ArrayList<Object> replaced = buildTileParams(nativeParams, affine);
                         if (replaced != null && affine[0] >= 0f) {
                             p.setObjectExtra("cm_tile_affine", affine);
                             p.setObjectExtra("cm_tile_fallback", nativeParams);
@@ -154,6 +155,7 @@ final class MaterialBackgroundBrightnessHooks {
             XposedBridge.hookAllMethods(tiles, "updatePlatformMixConfig", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
                     markTileConfig(p.args[0], p.args[1]);
+                    syncTileBlurRadius(p.args[0]);
                     tileProxies.put(p.args[0], true);
                 }
             });
@@ -166,7 +168,8 @@ final class MaterialBackgroundBrightnessHooks {
                     Object mix = XposedHelpers.callMethod(config, "getPlatformMixConfig");
                     Integer before = kind(mix);
                     markTileConfig(proxy, mix);
-                    if (tileProxies.put(proxy, true) == null || !java.util.Objects.equals(before, kind(mix)))
+                    boolean radiusChanged = syncTileBlurRadius(proxy);
+                    if (tileProxies.put(proxy, true) == null || radiusChanged || !java.util.Objects.equals(before, kind(mix)))
                         XposedHelpers.callMethod(proxy, "applyBlurConfig");
                     syncProxyTileSaturation(proxy, Integer.valueOf(TILE).equals(kind(mix)));
                 }
@@ -200,7 +203,8 @@ final class MaterialBackgroundBrightnessHooks {
                             }
                             recordProxyTileDrawable(proxy, false);
                             syncProxyTileSaturation(proxy, false);
-                            if (wasAdjusted) XposedHelpers.callMethod(proxy, "applyBlurConfig");
+                            boolean radiusChanged = syncTileBlurRadius(proxy);
+                            if (wasAdjusted || radiusChanged) XposedHelpers.callMethod(proxy, "applyBlurConfig");
                             if (activeSliderProxies.put(proxy, true) == null) diagnostic("active slider foreground preserved");
                             return;
                         }
@@ -210,9 +214,10 @@ final class MaterialBackgroundBrightnessHooks {
                     else return;
                     Object config = XposedHelpers.callMethod(proxy, "getBlurConfig");
                     Object mix = XposedHelpers.callMethod(config, "getPlatformMixConfig");
-                    boolean needsApply = tracked.put(proxy, true) == null || kind(mix) == null;
+                    boolean radiusChanged = kind == TILE && syncTileBlurRadius(proxy);
+                    boolean needsApply = tracked.put(proxy, true) == null || kind(mix) == null || radiusChanged;
                     markProxy(proxy, kind);
-                    if (needsApply && kind(mix) != null) {
+                    if (needsApply && (kind(mix) != null || radiusChanged)) {
                         diagnostic("background discovered: kind=" + kind + ", view=" + view.getClass().getName());
                         XposedHelpers.callMethod(proxy, "applyBlurConfig");
                     }
@@ -309,7 +314,7 @@ final class MaterialBackgroundBrightnessHooks {
             return;
         }
         float[] affine = new float[]{-1f, 0f};
-        ArrayList<Object> params = buildTileParams(nativeParams, blurAmount, filterEnabled ? affine : null);
+        ArrayList<Object> params = buildTileParams(nativeParams, filterEnabled ? affine : null);
         boolean replacedGlass = filterEnabled && affine[0] >= 0f;
         if (params != null) {
             submitShaderParams(drawable, params);
@@ -318,7 +323,7 @@ final class MaterialBackgroundBrightnessHooks {
             TileBackgroundSaturationHooks.applyGlass(drawable, affine[0], affine[1], true, false);
             if (!TileBackgroundSaturationHooks.isAvailable()) {
                 ArrayList<Object> fallback = adjustColors
-                        ? buildTileParams(nativeParams, blurAmount, null)
+                        ? buildTileParams(nativeParams, null)
                         : new ArrayList<>(nativeParams);
                 if (fallback != null) submitShaderParams(drawable, fallback);
             } else {
@@ -340,7 +345,7 @@ final class MaterialBackgroundBrightnessHooks {
         }
     }
 
-    private static ArrayList<Object> buildTileParams(List<Object> nativeParams, float blurAmount, float[] outAffine) {
+    private static ArrayList<Object> buildTileParams(List<Object> nativeParams, float[] outAffine) {
         if (nativeParams.size() < 4) return null;
         Object p2 = nativeParams.get(2);
         Object p3 = nativeParams.get(3);
@@ -354,22 +359,6 @@ final class MaterialBackgroundBrightnessHooks {
         }
         ArrayList<Object> params = new ArrayList<>(nativeParams);
         if (outAffine != null && mode2 == 5 && mode3 == 3) {
-            // Align tile underlay (layers 0-1) with the control center background dim mapping
-            // before running the saturation filter so dimmed colors do not resurface brightly.
-            if (readBoolCached(KEY_QS_SCRIM_TRANSLUCENT_ENABLED, false)) {
-                int scrimBrightness = Math.max(0, Math.min(20,
-                        readIntCached(KEY_QS_SCRIM_BRIGHTNESS, QS_SCRIM_BRIGHTNESS_DEFAULT)));
-                int gray = Math.round(scrimBrightness * QS_SCRIM_LUMIN_MAX / 20f);
-                int dimAlpha;
-                if (blurAmount >= 0f) {
-                    dimAlpha = Math.round(0x99 * Math.max(0f, Math.min(1f, blurAmount)));
-                } else {
-                    int nativeA0 = Color.alpha((Integer) XposedHelpers.callMethod(nativeParams.get(0), "getColor"));
-                    dimAlpha = nativeA0 <= 0 ? 0 : Math.min(0x99, Math.round(nativeA0 * (0x99 / 156f)));
-                }
-                params.set(0, XposedHelpers.newInstance(shaderParam, 1, Color.argb(dimAlpha, gray, gray, gray)));
-                params.set(1, XposedHelpers.newInstance(shaderParam, 0, 0));
-            }
             float[] computed = TileBackgroundEnhancement.computeGlassAffine(color2, color3);
             outAffine[0] = computed[0];
             outAffine[1] = computed[1];
@@ -462,6 +451,38 @@ final class MaterialBackgroundBrightnessHooks {
                     try { XposedBridge.deoptimize(method); } catch (Throwable ignored) {}
                 }
             }
+        }
+    }
+
+    private static boolean syncTileBlurRadius(Object proxy) {
+        if (proxy == null) return false;
+        try {
+            Object config = XposedHelpers.callMethod(proxy, "getBlurConfig");
+            if (config == null) return false;
+            int current = ((Number) XposedHelpers.callMethod(config, "getBlurRadius")).intValue();
+            boolean customEnabled = !restoring && readBoolCached(KEY_QS_BLUR_RADIUS_ENABLED, false);
+            if (customEnabled) {
+                int target = QsHooks.qsBackgroundBlurRadius();
+                synchronized (nativeTileBlurRadius) {
+                    if (!nativeTileBlurRadius.containsKey(config)) {
+                        // If getDefaultBlurRadius hook already supplied the custom radius at construction,
+                        // fall back to the stock tile blur radius (250) for restoration.
+                        nativeTileBlurRadius.put(config, current == target ? DEFAULT_NATIVE_TILE_BLUR_RADIUS : current);
+                    }
+                }
+                if (current == target) return false;
+                XposedHelpers.setIntField(config, "blurRadius", target);
+                return true;
+            }
+            Integer nativeRadius;
+            synchronized (nativeTileBlurRadius) {
+                nativeRadius = nativeTileBlurRadius.remove(config);
+            }
+            if (nativeRadius == null || current == nativeRadius) return false;
+            XposedHelpers.setIntField(config, "blurRadius", nativeRadius);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -603,8 +624,8 @@ final class MaterialBackgroundBrightnessHooks {
         String settings = (readBoolCached("qs_bg_brightness_enabled", false) ? "on:" + percent("qs_bg_brightness_percent", 75) : "off")
                 + ":" + (readBoolCached("qs_bg_opacity_enabled", false) ? "on:" + tileOpacityPercent() : "off")
                 + ":" + (TileBackgroundSaturationHooks.isEnabled() ? "on:" + TileBackgroundSaturationHooks.currentPercent() : "off")
-                + ":" + (readBoolCached(KEY_QS_SCRIM_TRANSLUCENT_ENABLED, false)
-                    ? "on:" + readIntCached(KEY_QS_SCRIM_BRIGHTNESS, QS_SCRIM_BRIGHTNESS_DEFAULT) : "off")
+                + ":" + (readBoolCached(KEY_QS_BLUR_RADIUS_ENABLED, false)
+                    ? "on:" + QsHooks.qsBackgroundBlurRadius() : "off")
                 + ":" + (readBoolCached(NotificationBackgroundBrightnessHooks.ENABLED, false)
                     ? "on:" + NotificationBackgroundBrightnessHooks.brightnessPercent() : "off")
                 + ":" + (readBoolCached(NotificationBackgroundBrightnessHooks.OPACITY_ENABLED, false)
@@ -614,6 +635,7 @@ final class MaterialBackgroundBrightnessHooks {
         new Handler(Looper.getMainLooper()).post(() -> {
             TileBackgroundSaturationHooks.clearIfDisabled(restoring);
             refreshProxies(tileProxies, TILE);
+            refreshActiveSliderProxies();
             if (!restoring && TileBackgroundSaturationHooks.isEnabled()) {
                 ArrayList<Map.Entry<Object, Boolean>> tracked;
                 synchronized (tileDrawableState) {
@@ -643,11 +665,24 @@ final class MaterialBackgroundBrightnessHooks {
     private static void refreshProxies(WeakHashMap<Object, Boolean> proxies, int kind) {
         for (Object proxy : new ArrayList<>(proxies.keySet())) {
             try {
+                if (kind == TILE) syncTileBlurRadius(proxy);
                 markProxy(proxy, kind);
                 XposedHelpers.callMethod(proxy, "applyBlurConfig");
                 Object view = XposedHelpers.callMethod(proxy, "getView");
                 if (view instanceof View owner) owner.invalidate();
             } catch (Throwable error) { log("background brightness refresh failed: " + error); }
+        }
+    }
+
+    private static void refreshActiveSliderProxies() {
+        for (Object proxy : new ArrayList<>(activeSliderProxies.keySet())) {
+            try {
+                if (syncTileBlurRadius(proxy)) {
+                    XposedHelpers.callMethod(proxy, "applyBlurConfig");
+                    Object view = XposedHelpers.callMethod(proxy, "getView");
+                    if (view instanceof View owner) owner.invalidate();
+                }
+            } catch (Throwable error) { log("active slider blur radius refresh failed: " + error); }
         }
     }
     static Object capture() {
@@ -678,12 +713,14 @@ final class MaterialBackgroundBrightnessHooks {
         restoring = true;
         TileBackgroundSaturationHooks.cleanup();
         refreshProxies(tileProxies, TILE);
+        refreshActiveSliderProxies();
         refreshProxies(notificationProxies, NOTIFICATION);
         refreshGroupHeaders();
         groupHeaderRenderers.clear();
         tileProxies.clear();
         synchronized (tileDrawableState) { tileDrawableState.clear(); }
         synchronized (tileDrawableAffine) { tileDrawableAffine.clear(); }
+        synchronized (nativeTileBlurRadius) { nativeTileBlurRadius.clear(); }
         activeSliderProxies.clear();
         notificationProxies.clear();
         notificationConfigs.clear();

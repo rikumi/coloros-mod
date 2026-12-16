@@ -2,7 +2,7 @@
 <resources>
     <string name="ui_qs_bg_brightness">Custom tile background brightness</string>
     <string name="ui_qs_bg_opacity">Custom tile background opacity</string>
-    <string name="ui_qs_bg_enhancement">Replace tile background with normal saturation filter</string>
+    <string name="ui_qs_bg_enhancement">Custom tile background high-saturation filter</string>
     <string name="ui_notification_bg_brightness">Custom notification background brightness</string>
     <string name="ui_notification_bg_opacity">Custom notification background opacity</string>
 </resources>
