@@ -10,6 +10,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import com.rikumi.colorosmod.TileBackgroundEnhancement;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
@@ -27,7 +28,10 @@ final class MaterialBackgroundBrightnessHooks {
     private static final Map<Key, Integer> configs = new HashMap<>();
     private static final Map<Key, WeakReference<Object>> shaderSources = new HashMap<>();
     private static final WeakHashMap<Object, Boolean> tileProxies = new WeakHashMap<>();
+    private static final WeakHashMap<Object, Boolean> tileDrawableState = new WeakHashMap<>();
+    private static final WeakHashMap<Object, float[]> tileDrawableAffine = new WeakHashMap<>();
     private static final WeakHashMap<Object, Boolean> activeSliderProxies = new WeakHashMap<>();
+    private static final ThreadLocal<Boolean> applyingParams = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private static final WeakHashMap<Object, Boolean> notificationProxies = new WeakHashMap<>();
     private static final WeakHashMap<Drawable, Boolean> solidTiles = new WeakHashMap<>();
     private static final WeakHashMap<Object, WeakReference<Object>> notificationConfigs = new WeakHashMap<>();
@@ -78,6 +82,50 @@ final class MaterialBackgroundBrightnessHooks {
             Class<?> renderer = XposedHelpers.findClass(
                     "com.oplusos.systemui.common.blurability.platformblur.PlatformBlurDrawable", lp.classLoader);
             platformRenderer = renderer;
+            TileBackgroundSaturationHooks.hook(lp.classLoader);
+            deoptimizeMethods(renderer, "applyBlurConfig", "changeBlurColor");
+            Class<?> proxyClass = XposedHelpers.findClassIfExists(
+                    "com.oplusos.systemui.common.blurability.ViewBlurProxy", lp.classLoader);
+            if (proxyClass != null) {
+                deoptimizeMethods(proxyClass, "applyConfigToPlatformBlur", "applyBlurConfig");
+            }
+            Class<?> blend = XposedHelpers.findClass("com.oplus.posteffect.drawable.BlendDrawable", lp.classLoader);
+            XposedHelpers.findAndHookMethod(blend, "setShaderBlendParams", ArrayList.class, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    if (Boolean.TRUE.equals(applyingParams.get())) return;
+                    Boolean adjustable = resolveTileSaturationState(p.thisObject, p.args[0]);
+                    if (Boolean.TRUE.equals(adjustable) && !restoring && TileBackgroundSaturationHooks.isEnabled()
+                            && p.args[0] instanceof List<?> rawList && rawList.size() >= 4) {
+                        @SuppressWarnings("unchecked")
+                        List<Object> nativeParams = (List<Object>) rawList;
+                        float[] affine = new float[2];
+                        ArrayList<Object> replaced = buildTileParams(nativeParams, affine);
+                        if (replaced != null && affine[0] >= 0f) {
+                            p.setObjectExtra("cm_tile_affine", affine);
+                            p.setObjectExtra("cm_tile_fallback", nativeParams);
+                            p.args[0] = replaced;
+                        }
+                    }
+                }
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.hasThrowable() || Boolean.TRUE.equals(applyingParams.get())) return;
+                    Object extra = p.getObjectExtra("cm_tile_affine");
+                    if (extra instanceof float[] affine) {
+                        TileBackgroundSaturationHooks.applyGlass(p.thisObject, affine[0], affine[1], true, restoring);
+                        if (!TileBackgroundSaturationHooks.isAvailable()) {
+                            Object fallback = p.getObjectExtra("cm_tile_fallback");
+                            if (fallback != null) submitShaderParams(p.thisObject, fallback);
+                        } else {
+                            synchronized (tileDrawableAffine) { tileDrawableAffine.put(p.thisObject, affine); }
+                        }
+                        return;
+                    }
+                    Boolean adjustable = resolveTileSaturationState(p.thisObject, p.args[0]);
+                    if (adjustable != null) {
+                        TileBackgroundSaturationHooks.applyPassthrough(p.thisObject, restoring);
+                    }
+                }
+            });
             // Modify the actual renderer output. The helper may have been inlined;
             // tagging its input and hooking the helper does not guarantee execution.
             XposedBridge.hookAllMethods(renderer, "applyBlurConfig", new XC_MethodHook() {
@@ -119,6 +167,7 @@ final class MaterialBackgroundBrightnessHooks {
                     markTileConfig(proxy, mix);
                     if (tileProxies.put(proxy, true) == null || !java.util.Objects.equals(before, kind(mix)))
                         XposedHelpers.callMethod(proxy, "applyBlurConfig");
+                    syncProxyTileSaturation(proxy, Integer.valueOf(TILE).equals(kind(mix)));
                 }
             });
             // Highlight Wi-Fi/Bluetooth cards can use a solid GradientTileDrawable,
@@ -148,6 +197,8 @@ final class MaterialBackgroundBrightnessHooks {
                             synchronized (MaterialBackgroundBrightnessHooks.class) {
                                 wasAdjusted |= configs.remove(new Key(mix)) != null;
                             }
+                            recordProxyTileDrawable(proxy, false);
+                            syncProxyTileSaturation(proxy, false);
                             if (wasAdjusted) XposedHelpers.callMethod(proxy, "applyBlurConfig");
                             if (activeSliderProxies.put(proxy, true) == null) diagnostic("active slider foreground preserved");
                             return;
@@ -163,6 +214,9 @@ final class MaterialBackgroundBrightnessHooks {
                     if (needsApply && kind(mix) != null) {
                         diagnostic("background discovered: kind=" + kind + ", view=" + view.getClass().getName());
                         XposedHelpers.callMethod(proxy, "applyBlurConfig");
+                    }
+                    if (kind == TILE) {
+                        syncProxyTileSaturation(proxy, Integer.valueOf(TILE).equals(kind(mix)));
                     }
                 }
             });
@@ -193,22 +247,37 @@ final class MaterialBackgroundBrightnessHooks {
     private static void applyToRenderer(Object renderer, Object config, float blurAmount) {
         Integer kind = kind(config);
         Object drawable = XposedHelpers.getObjectField(renderer, "blurDrawable");
-        if (restoring || kind == null) return;
-        String enabled = kind == TILE ? "qs_bg_brightness_enabled" : NotificationBackgroundBrightnessHooks.ENABLED;
-        String value = kind == TILE ? "qs_bg_brightness_percent" : NotificationBackgroundBrightnessHooks.VALUE;
-        if (kind == NOTIFICATION ? !NotificationBackgroundBrightnessHooks.materialEnabled()
-                : !tileMaterialEnabled()) return;
-        int brightness = readBoolCached(enabled, false) ? (kind == TILE ? percent(value, 75)
-                : NotificationBackgroundBrightnessHooks.brightnessPercent()) : 100;
-        List<Object> nativeParams = (List<Object>) XposedHelpers.callMethod(config, "getMixMultiShaderParams");
-        if (nativeParams.size() < 4) return;
-        // The renderer has already regenerated native shader parameters. Copy its
-        // output so repeat calls, shared configs and nested color updates cannot compound.
-        ArrayList<Object> params = new ArrayList<>(nativeParams);
+        if (restoring) {
+            if (isTrackedTileDrawable(drawable, kind)) {
+                TileBackgroundSaturationHooks.applyPassthrough(drawable, true);
+            }
+            return;
+        }
+        if (kind == null) {
+            Boolean state = getTileDrawableState(drawable);
+            if (Boolean.FALSE.equals(state)) {
+                TileBackgroundSaturationHooks.applyPassthrough(drawable, false);
+                return;
+            }
+            if (Boolean.TRUE.equals(state) && shaderMix != null && shaderMix.isInstance(config)) {
+                kind = TILE;
+            } else {
+                return;
+            }
+        }
+        if (kind == TILE) {
+            synchronized (tileDrawableState) { tileDrawableState.put(drawable, Boolean.TRUE); }
+        } else if (kind == NOTIFICATION) {
+            synchronized (tileDrawableState) { tileDrawableState.remove(drawable); }
+            synchronized (tileDrawableAffine) { tileDrawableAffine.remove(drawable); }
+        }
         if (kind == NOTIFICATION) {
-            // The first two layers belong to the panel underlay; the final two
-            // are the card tint. Brightness changes RGB; opacity independently
-            // replaces the tint alphas without changing the panel underlay.
+            if (!NotificationBackgroundBrightnessHooks.materialEnabled()) return;
+            int brightness = readBoolCached(NotificationBackgroundBrightnessHooks.ENABLED, false)
+                    ? NotificationBackgroundBrightnessHooks.brightnessPercent() : 100;
+            List<Object> nativeParams = (List<Object>) XposedHelpers.callMethod(config, "getMixMultiShaderParams");
+            if (nativeParams.size() < 4) return;
+            ArrayList<Object> params = new ArrayList<>(nativeParams);
             for (int i = 2; i < 4; i++) {
                 Object param = nativeParams.get(i);
                 int mode = (Integer) XposedHelpers.callMethod(param, "getMode");
@@ -216,28 +285,95 @@ final class MaterialBackgroundBrightnessHooks {
                 params.set(i, XposedHelpers.newInstance(shaderParam, mode,
                         NotificationBackgroundBrightnessHooks.adjustColor(color, i - 2)));
             }
+            submitShaderParams(drawable, params);
+            int opacity = readBoolCached(NotificationBackgroundBrightnessHooks.OPACITY_ENABLED, false)
+                    ? NotificationBackgroundBrightnessHooks.opacityPercent() : -1;
+            if (brightness != lastNotificationDiagnostic || opacity != lastOpacityDiagnostic) {
+                lastNotificationDiagnostic = brightness;
+                lastOpacityDiagnostic = opacity;
+                diagnostic("brightness applied: kind=" + kind + ", brightness=" + brightness
+                        + ", opacity=" + opacity + ", layers=" + params.size());
+            }
+            return;
+        }
+        boolean adjustColors = tileColorAdjustEnabled();
+        boolean filterEnabled = TileBackgroundSaturationHooks.isEnabled();
+        if (!adjustColors && !filterEnabled) {
+            TileBackgroundSaturationHooks.applyPassthrough(drawable, false);
+            return;
+        }
+        List<Object> nativeParams = (List<Object>) XposedHelpers.callMethod(config, "getMixMultiShaderParams");
+        if (nativeParams.size() < 4) {
+            TileBackgroundSaturationHooks.applyPassthrough(drawable, false);
+            return;
+        }
+        float[] affine = new float[]{-1f, 0f};
+        ArrayList<Object> params = buildTileParams(nativeParams, filterEnabled ? affine : null);
+        boolean replacedGlass = filterEnabled && affine[0] >= 0f;
+        if (params != null) {
+            submitShaderParams(drawable, params);
+        }
+        if (replacedGlass) {
+            TileBackgroundSaturationHooks.applyGlass(drawable, affine[0], affine[1], true, false);
+            if (!TileBackgroundSaturationHooks.isAvailable()) {
+                ArrayList<Object> fallback = adjustColors
+                        ? buildTileParams(nativeParams, null)
+                        : new ArrayList<>(nativeParams);
+                if (fallback != null) submitShaderParams(drawable, fallback);
+            } else {
+                synchronized (tileDrawableAffine) { tileDrawableAffine.put(drawable, affine); }
+            }
         } else {
-            // Use the same RGB-only adjustment as notification brightness. An
-            // extra black blend layer changes the material's apparent coverage.
-            for (int i = 2; i < 4; i++) {
-                Object param = nativeParams.get(i);
-                params.set(i, XposedHelpers.newInstance(shaderParam,
-                        XposedHelpers.callMethod(param, "getMode"),
-                        adjustTileColor((Integer) XposedHelpers.callMethod(param, "getColor"), i - 2)));
+            TileBackgroundSaturationHooks.applyPassthrough(drawable, false);
+        }
+        if (adjustColors) {
+            int brightness = readBoolCached("qs_bg_brightness_enabled", false)
+                    ? percent("qs_bg_brightness_percent", 75) : 100;
+            int opacity = readBoolCached("qs_bg_opacity_enabled", false) ? tileOpacityPercent() : -1;
+            if (brightness != lastTileDiagnostic || opacity != lastTileOpacityDiagnostic) {
+                lastTileDiagnostic = brightness;
+                lastTileOpacityDiagnostic = opacity;
+                diagnostic("brightness applied: kind=" + kind + ", brightness=" + brightness
+                        + ", opacity=" + opacity + ", layers=" + nativeParams.size());
             }
         }
-        XposedHelpers.callMethod(drawable, "setShaderBlendParams", params);
-        int diagnostic = brightness;
-        int previous = kind == TILE ? lastTileDiagnostic : lastNotificationDiagnostic;
-        int opacity = kind == NOTIFICATION
-                ? (readBoolCached(NotificationBackgroundBrightnessHooks.OPACITY_ENABLED, false) ? NotificationBackgroundBrightnessHooks.opacityPercent() : -1)
-                : (readBoolCached("qs_bg_opacity_enabled", false) ? tileOpacityPercent() : -1);
-        if (diagnostic != previous || opacity != (kind == NOTIFICATION ? lastOpacityDiagnostic : lastTileOpacityDiagnostic)) {
-            if (kind == TILE) lastTileDiagnostic = diagnostic; else lastNotificationDiagnostic = diagnostic;
-            if (kind == NOTIFICATION) lastOpacityDiagnostic = opacity;
-            else lastTileOpacityDiagnostic = opacity;
-            diagnostic("brightness applied: kind=" + kind + ", brightness=" + brightness
-                    + ", opacity=" + opacity + ", layers=" + params.size());
+    }
+
+    private static ArrayList<Object> buildTileParams(List<Object> nativeParams, float[] outAffine) {
+        if (nativeParams.size() < 4) return null;
+        Object p2 = nativeParams.get(2);
+        Object p3 = nativeParams.get(3);
+        int mode2 = (Integer) XposedHelpers.callMethod(p2, "getMode");
+        int color2 = (Integer) XposedHelpers.callMethod(p2, "getColor");
+        int mode3 = (Integer) XposedHelpers.callMethod(p3, "getMode");
+        int color3 = (Integer) XposedHelpers.callMethod(p3, "getColor");
+        if (tileColorAdjustEnabled()) {
+            color2 = adjustTileColor(color2, 0);
+            color3 = adjustTileColor(color3, 1);
+        }
+        ArrayList<Object> params = new ArrayList<>(nativeParams);
+        if (outAffine != null && mode2 == 5 && mode3 == 3) {
+            float[] computed = TileBackgroundEnhancement.computeGlassAffine(color2, color3);
+            outAffine[0] = computed[0];
+            outAffine[1] = computed[1];
+            // Replace native LUMINOSITY(5) + DODGE_BG(3) with NONE(0) so AGSL runs our clean glass.
+            params.set(2, XposedHelpers.newInstance(shaderParam, 0, 0));
+            params.set(3, XposedHelpers.newInstance(shaderParam, 0, 0));
+        } else {
+            if (outAffine != null) outAffine[0] = -1f;
+            params.set(2, XposedHelpers.newInstance(shaderParam, mode2, color2));
+            params.set(3, XposedHelpers.newInstance(shaderParam, mode3, color3));
+        }
+        return params;
+    }
+
+    private static void submitShaderParams(Object drawable, Object params) {
+        boolean previous = Boolean.TRUE.equals(applyingParams.get());
+        applyingParams.set(true);
+        try {
+            XposedHelpers.callMethod(drawable, "setShaderBlendParams", params);
+        } finally {
+            applyingParams.set(previous);
         }
     }
 
@@ -295,7 +431,80 @@ final class MaterialBackgroundBrightnessHooks {
         }
         if (excluded) {
             synchronized (MaterialBackgroundBrightnessHooks.class) { configs.remove(new Key(mix)); }
-        } else mark(mix, TILE);
+            recordProxyTileDrawable(proxy, false);
+        } else {
+            mark(mix, TILE);
+            recordProxyTileDrawable(proxy, true);
+        }
+    }
+
+    private static void deoptimizeMethods(Class<?> clazz, String... names) {
+        for (java.lang.reflect.Method method : clazz.getDeclaredMethods()) {
+            for (String name : names) {
+                if (method.getName().equals(name)) {
+                    try { XposedBridge.deoptimize(method); } catch (Throwable ignored) {}
+                }
+            }
+        }
+    }
+
+    private static void syncProxyTileSaturation(Object proxy, boolean adjustable) {
+        try {
+            Object renderer = XposedHelpers.getObjectField(proxy, "platformBlurDrawable");
+            if (renderer == null || !platformRenderer.isInstance(renderer)) return;
+            Object drawable = XposedHelpers.getObjectField(renderer, "blurDrawable");
+            if (drawable == null) return;
+            if (TileBackgroundSaturationHooks.needsSync(drawable, adjustable, restoring)) {
+                XposedHelpers.callMethod(proxy, "applyBlurConfig");
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void recordProxyTileDrawable(Object proxy, boolean adjustable) {
+        try {
+            Object renderer = XposedHelpers.getObjectField(proxy, "platformBlurDrawable");
+            if (renderer == null || !platformRenderer.isInstance(renderer)) return;
+            Object drawable = XposedHelpers.getObjectField(renderer, "blurDrawable");
+            if (drawable == null) return;
+            synchronized (tileDrawableState) {
+                tileDrawableState.put(drawable, adjustable);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static Boolean getTileDrawableState(Object drawable) {
+        if (drawable == null) return null;
+        synchronized (tileDrawableState) {
+            return tileDrawableState.get(drawable);
+        }
+    }
+
+    private static boolean isTrackedTileDrawable(Object drawable, Integer kind) {
+        return Integer.valueOf(TILE).equals(kind) || getTileDrawableState(drawable) != null;
+    }
+
+    private static Boolean resolveTileSaturationState(Object drawable, Object paramsList) {
+        if (drawable == null) return null;
+        Object config = null;
+        if (paramsList != null) {
+            WeakReference<Object> source;
+            synchronized (MaterialBackgroundBrightnessHooks.class) {
+                source = shaderSources.get(new Key(paramsList));
+            }
+            config = source == null ? null : source.get();
+        }
+        if (config != null) {
+            Integer kind = kind(config);
+            if (Integer.valueOf(TILE).equals(kind)) {
+                synchronized (tileDrawableState) { tileDrawableState.put(drawable, Boolean.TRUE); }
+                return Boolean.TRUE;
+            }
+            if (Integer.valueOf(NOTIFICATION).equals(kind)) {
+                synchronized (tileDrawableState) { tileDrawableState.remove(drawable); }
+                return null;
+            }
+        }
+        return getTileDrawableState(drawable);
     }
 
     private static boolean isActiveTileState(int[] state) {
@@ -310,7 +519,7 @@ final class MaterialBackgroundBrightnessHooks {
                 || SeparateQsCardHooks.isCardBackground(drawable);
     }
 
-    private static boolean tileMaterialEnabled() {
+    private static boolean tileColorAdjustEnabled() {
         return readBoolCached("qs_bg_brightness_enabled", false) || readBoolCached("qs_bg_opacity_enabled", false);
     }
 
@@ -376,6 +585,7 @@ final class MaterialBackgroundBrightnessHooks {
     static void refresh() {
         String settings = (readBoolCached("qs_bg_brightness_enabled", false) ? "on:" + percent("qs_bg_brightness_percent", 75) : "off")
                 + ":" + (readBoolCached("qs_bg_opacity_enabled", false) ? "on:" + tileOpacityPercent() : "off")
+                + ":" + (TileBackgroundSaturationHooks.isEnabled() ? "on:" + TileBackgroundSaturationHooks.currentPercent() : "off")
                 + ":" + (readBoolCached(NotificationBackgroundBrightnessHooks.ENABLED, false)
                     ? "on:" + NotificationBackgroundBrightnessHooks.brightnessPercent() : "off")
                 + ":" + (readBoolCached(NotificationBackgroundBrightnessHooks.OPACITY_ENABLED, false)
@@ -383,7 +593,28 @@ final class MaterialBackgroundBrightnessHooks {
         if (settings.equals(lastSettings)) return;
         lastSettings = settings;
         new Handler(Looper.getMainLooper()).post(() -> {
+            TileBackgroundSaturationHooks.clearIfDisabled(restoring);
             refreshProxies(tileProxies, TILE);
+            if (!restoring && TileBackgroundSaturationHooks.isEnabled()) {
+                ArrayList<Map.Entry<Object, Boolean>> tracked;
+                synchronized (tileDrawableState) {
+                    tracked = new ArrayList<>(tileDrawableState.entrySet());
+                }
+                for (Map.Entry<Object, Boolean> entry : tracked) {
+                    Object drawable = entry.getKey();
+                    Boolean adjustable = entry.getValue();
+                    if (drawable == null || adjustable == null) continue;
+                    if (Boolean.TRUE.equals(adjustable)) {
+                        float[] affine;
+                        synchronized (tileDrawableAffine) { affine = tileDrawableAffine.get(drawable); }
+                        if (affine != null) {
+                            TileBackgroundSaturationHooks.applyGlass(drawable, affine[0], affine[1], true, false);
+                        }
+                    } else {
+                        TileBackgroundSaturationHooks.applyPassthrough(drawable, false);
+                    }
+                }
+            }
             refreshProxies(notificationProxies, NOTIFICATION);
             refreshGroupHeaders();
             for (Drawable tile : new ArrayList<>(solidTiles.keySet())) if (tile != null) tile.invalidateSelf();
@@ -426,11 +657,14 @@ final class MaterialBackgroundBrightnessHooks {
     }
     static void cleanup() {
         restoring = true;
+        TileBackgroundSaturationHooks.cleanup();
         refreshProxies(tileProxies, TILE);
         refreshProxies(notificationProxies, NOTIFICATION);
         refreshGroupHeaders();
         groupHeaderRenderers.clear();
         tileProxies.clear();
+        synchronized (tileDrawableState) { tileDrawableState.clear(); }
+        synchronized (tileDrawableAffine) { tileDrawableAffine.clear(); }
         activeSliderProxies.clear();
         notificationProxies.clear();
         notificationConfigs.clear();

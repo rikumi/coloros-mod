@@ -341,6 +341,9 @@ private val QS: List<SettingsItem> = listOf(
     SwitchItem("qs_bg_opacity_enabled", R.string.ui_qs_bg_opacity,
         sliderKey = "qs_bg_opacity_percent", sliderMin = 40, sliderMax = 100,
         sliderDefault = 70, sliderStep = 5, sliderUnit = "%"),
+    SwitchItem(TileBackgroundEnhancement.ENABLED, R.string.ui_qs_bg_enhancement,
+        sliderKey = TileBackgroundEnhancement.VALUE, sliderMin = TileBackgroundEnhancement.MIN, sliderMax = TileBackgroundEnhancement.MAX,
+        sliderDefault = TileBackgroundEnhancement.DEFAULT, sliderStep = 10, sliderUnit = "%"),
     SwitchItem("qs_tile_name_ellipsis_enabled", R.string.ui_qs_tile_ellipsis),
     SwitchItem("qs_corner_radius_enabled", R.string.ui_qs_normal_corner, sliderKey = "qs_corner_radius_percent", sliderMin = 10, sliderMax = 50, sliderDefault = 30, sliderUnit = "%"),
     SwitchItem("slider_active_top_corners", R.string.ui_slider_active_top_corners),
@@ -672,7 +675,7 @@ private val SettingsItem.availableOnDevice: Boolean
         // ColorOS 17 的新版长按菜单改用 PopupMenuPresenter，不再读取旧的圆角参数。
         XposedInit.KEY_LAUNCHER_POPUP_CORNER_ENABLED -> Build.VERSION.SDK_INT < 37
         XposedInit.KEY_STACKED_SIGNAL_WIFI_RIGHT,
-        "qs_bg_brightness_enabled", "qs_bg_opacity_enabled",
+        "qs_bg_brightness_enabled", "qs_bg_opacity_enabled", TileBackgroundEnhancement.ENABLED,
         PlayStoreUpdatePolicy.KEY,
         XposedInit.KEY_DISABLE_LANDSCAPE_APP_ROTATION,
         XposedInit.KEY_FLOAT_WINDOW_DISABLE_ROTATION_ANIMATION,
