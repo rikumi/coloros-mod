@@ -29,7 +29,8 @@ import java.util.WeakHashMap;
 
 public final class MergedRadiantHooks {
     private static Class<?> highlightClass, normalClass, blurProvider, seekBarBlurManager, colorUtil, iconColorState, tileState, qsHelper;
-    private static Class<?> volumeIconClass, colorfulUtil;
+    private static Class<?> volumeIconClass, colorfulUtil, lottieViewClass, lottieDrawableClass;
+    private static final float VOLUME_UNMUTE_GRAY_ALPHA = 0.7f;
     private static java.lang.reflect.Method themeAccentColor;
     private static int activeAttr, inactiveAttr, inoperableAttr, unavailableAttr;
     private static boolean restoring, settingTint;
@@ -73,6 +74,8 @@ public final class MergedRadiantHooks {
             iconColorState = XposedHelpers.findClass("com.oplus.systemui.qs.base.res.model.TileIconColorState", pkg.classLoader);
             volumeIconClass = XposedHelpers.findClass("com.oplus.systemui.qs.base.seek.OplusQsVolumeIconView", pkg.classLoader);
             colorfulUtil = XposedHelpers.findClass("com.oplus.systemui.qs.base.util.QsColorfulConfigUtil", pkg.classLoader);
+            lottieViewClass = XposedHelpers.findClass("com.oplus.systemui.qs.base.tile.QSLottieAnimationView", pkg.classLoader);
+            lottieDrawableClass = XposedHelpers.findClassIfExists("com.airbnb.lottie.LottieDrawable", pkg.classLoader);
             XposedHelpers.findAndHookDeclaredMethod(volumeIconClass, "getUnMuteIconColor", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     View icon = (View) p.thisObject;
@@ -84,13 +87,34 @@ public final class MergedRadiantHooks {
                         p.setResult(XposedHelpers.getStaticObjectField(colorUtil, "BRIGHTNESS_ICON_BG_LIGHT_COLOR"));
                 }
             });
+            Class<?> colorfulConfigClass = XposedHelpers.findClass(
+                    "com.oplus.systemui.qs.base.tile.QSLottieAnimationView$ColorfulConfig", pkg.classLoader);
+            XposedHelpers.findAndHookDeclaredMethod(lottieViewClass, "setTintColorfulConfig",
+                    String.class, colorfulConfigClass, new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam p) {
+                            if (restoring || !(p.thisObject instanceof View icon)
+                                    || !volumeIconClass.isInstance(icon) || !merged(icon)) return;
+                            volumeIcons.put(icon, true);
+                            Object replaced = adjustVolumeLottieConfig(icon, p.args[1], false);
+                            if (replaced != null) p.args[1] = replaced;
+                        }
+                    });
+            Class<?> volumeState = XposedHelpers.findClass("com.android.systemui.plugins.qs.QSVolume$VolumeState", pkg.classLoader);
+            XposedHelpers.findAndHookDeclaredMethod(volumeIconClass, "getAlpha", volumeState, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (restoring || !(p.thisObject instanceof View icon) || !merged(icon)) return;
+                    volumeIcons.put(icon, true);
+                    if (p.getResult() instanceof Float alpha && alpha > VOLUME_UNMUTE_GRAY_ALPHA)
+                        p.setResult(VOLUME_UNMUTE_GRAY_ALPHA);
+                }
+            });
             deoptimizeVolumeIconCallers(pkg.classLoader);
             XposedBridge.hookAllMethods(volumeIconClass, "updateIconState", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     View icon = (View) p.thisObject;
                     if (!merged(icon)) return;
                     volumeIcons.put(icon, true);
-                    refreshVolumeIcon(icon);
+                    if (!restoring) syncVolumeRouteConfigs(icon, false);
                 }
             });
             Class<?> triple = XposedHelpers.findClass("kotlin.Triple", pkg.classLoader);
@@ -763,25 +787,87 @@ public final class MergedRadiantHooks {
         if (level < 0 || route == -1) return;
         // Same threshold used by native normal, Bluetooth and wired icon states.
         int distance = (Integer) XposedHelpers.callMethod(state, "getDistanceFromBottom");
-        if (!restoring) syncVolumeLottieColor(icon);
+        syncVolumeRouteConfigs(icon, restoring);
+        if (isVolumeLottieActive(icon)) {
+            syncVolumeLottieColor(icon, restoring, distance >= 20);
+            return;
+        }
         XposedHelpers.callMethod(icon, "updateIconColor", level == 0, distance >= 20);
     }
-    private static void syncVolumeLottieColor(View icon) {
+    private static boolean isVolumeLottieActive(View icon) {
+        if (!(icon instanceof android.widget.ImageView imageView)) return false;
+        Drawable drawable = imageView.getDrawable();
+        if (drawable == null) return false;
+        return lottieDrawableClass != null
+                ? lottieDrawableClass.isInstance(drawable)
+                : drawable.getClass().getSimpleName().equals("LottieDrawable");
+    }
+    private static Object adjustVolumeLottieConfig(View icon, Object config, boolean restore) {
+        if (config == null) return null;
         try {
-            Object config = XposedHelpers.getObjectField(icon, "colorfulConfig");
-            if (config == null) return;
             int blue = (Integer) XposedHelpers.getStaticObjectField(colorfulUtil, "QS_COLORFUL_ICON_ACTIVE_BLUE_COLOR");
             int gray = (Integer) XposedHelpers.getStaticObjectField(colorUtil, "BRIGHTNESS_ICON_BG_LIGHT_COLOR");
+            int mute = (Integer) XposedHelpers.callMethod(icon, "getMuteIconColor");
             int start = XposedHelpers.getIntField(config, "startColor");
             int end = XposedHelpers.getIntField(config, "endColor");
-            if (start != blue && end != blue) return;
-            int nextStart = start == blue ? gray : start;
-            int nextEnd = end == blue ? gray : end;
             float startAlpha = XposedHelpers.getFloatField(config, "startAlpha");
             float endAlpha = XposedHelpers.getFloatField(config, "endAlpha");
-            Object replacement = XposedHelpers.newInstance(config.getClass(), startAlpha, endAlpha, nextStart, nextEnd);
-            XposedHelpers.setObjectField(icon, "colorfulConfig", replacement);
-            XposedHelpers.callMethod(icon, "tintLottieJsonColor", nextStart, nextEnd);
+            int nextStart = start, nextEnd = end;
+            float nextStartAlpha = startAlpha, nextEndAlpha = endAlpha;
+            if (restore) {
+                if (start == gray || (start != 0 && start != mute && start != blue)) {
+                    nextStart = blue;
+                    if (Float.compare(startAlpha, VOLUME_UNMUTE_GRAY_ALPHA) == 0) nextStartAlpha = 1f;
+                }
+                if (end == gray || (end != 0 && end != mute && end != blue)) {
+                    nextEnd = blue;
+                    if (Float.compare(endAlpha, VOLUME_UNMUTE_GRAY_ALPHA) == 0) nextEndAlpha = 1f;
+                }
+            } else {
+                if (start != 0 && start != mute) {
+                    nextStart = gray;
+                    if (startAlpha > VOLUME_UNMUTE_GRAY_ALPHA) nextStartAlpha = VOLUME_UNMUTE_GRAY_ALPHA;
+                }
+                if (end != 0 && end != mute) {
+                    nextEnd = gray;
+                    if (endAlpha > VOLUME_UNMUTE_GRAY_ALPHA) nextEndAlpha = VOLUME_UNMUTE_GRAY_ALPHA;
+                }
+            }
+            if (nextStart == start && nextEnd == end
+                    && Float.compare(nextStartAlpha, startAlpha) == 0
+                    && Float.compare(nextEndAlpha, endAlpha) == 0) return null;
+            return XposedHelpers.newInstance(config.getClass(), nextStartAlpha, nextEndAlpha, nextStart, nextEnd);
+        } catch (Throwable ignored) { return null; }
+    }
+    private static void syncVolumeRouteConfigs(View icon, boolean restore) {
+        for (String field : new String[]{"normalRouteIconState", "bluetoothRouteIconState"}) {
+            try {
+                Object routeState = XposedHelpers.getObjectField(icon, field);
+                if (routeState == null) continue;
+                Object config = XposedHelpers.getObjectField(routeState, "colorfulConfig");
+                Object replacement = adjustVolumeLottieConfig(icon, config, restore);
+                if (replacement != null) XposedHelpers.setObjectField(routeState, "colorfulConfig", replacement);
+            } catch (Throwable ignored) {}
+        }
+    }
+    private static void syncVolumeLottieColor(View icon, boolean restore, boolean aboveThreshold) {
+        try {
+            Object config = XposedHelpers.getObjectField(icon, "colorfulConfig");
+            Object replacement = adjustVolumeLottieConfig(icon, config, restore);
+            if (replacement != null) {
+                String asset = (String) XposedHelpers.getObjectField(icon, "assetFileName");
+                XposedHelpers.callMethod(icon, "setTintColorfulConfig", asset != null ? asset : "", replacement);
+                config = replacement;
+            }
+            if (config != null) {
+                float targetAlpha = XposedHelpers.getFloatField(config, "endAlpha");
+                if (aboveThreshold && !restore && targetAlpha > VOLUME_UNMUTE_GRAY_ALPHA)
+                    targetAlpha = VOLUME_UNMUTE_GRAY_ALPHA;
+                icon.setAlpha(targetAlpha);
+            } else if (aboveThreshold) {
+                icon.setAlpha(restore ? 1f : VOLUME_UNMUTE_GRAY_ALPHA);
+            }
+            icon.invalidate();
         } catch (Throwable ignored) {}
     }
     private static final class Card {
