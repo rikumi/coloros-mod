@@ -1442,9 +1442,13 @@ public final class LauncherHooks {
         }
     }
 
+    private static final ThreadLocal<Integer> sFolderContentAnimDepth = new ThreadLocal<>();
+
     public static void hookFolderAnimDuration(final XC_LoadPackage.LoadPackageParam lpparam) {
         hookFolderSpringDuration(lpparam);
         hookFolderLightDuration(lpparam);
+        hookFolderWallpaperDuration(lpparam);
+        hookTaskBarFolderDuration(lpparam);
         hookFolderResDuration(lpparam);
     }
 
@@ -1461,68 +1465,94 @@ public final class LauncherHooks {
             LegacyFolderAnimationHooks.hook(lpparam);
             return;
         }
-        try {
-            final Class<?> wrapperClass = XposedHelpers.findClass(
-                    "com.android.launcher3.folder.RtSpringAnimatorWrapper", lpparam.classLoader);
-            final Class<?> springAnimClass = XposedHelpers.findClass(
-                    "com.coui.appcompat.animation.dynamicanimation.COUISpringAnimation", lpparam.classLoader);
-            // 初次创建: 构造后把 COUISpringForce 的 response 改为 ms/1000。
-            XposedHelpers.findAndHookConstructor(wrapperClass, springAnimClass,
-                    android.view.View.class, String.class, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            try {
-                                int ms = folderAnimMs();
-                                if (ms < 0) return;
-                                Object springAnim = param.args[0];
-                                Object force = XposedHelpers.getObjectField(springAnim, "A");
-                                if (force != null) {
-                                    XposedHelpers.callMethod(force, "d", ms / 1000.0f);
-                                }
-                            } catch (Throwable t) {
-                                log("folder spring duration ctor error: " + t);
-                            }
-                        }
-                    });
-            // 打开/关闭期间重入更新参数时同样覆盖 response。
-            XposedHelpers.findAndHookMethod(wrapperClass, "setBounceAndResponse",
-                    float.class, float.class, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            try {
-                                int ms = folderAnimMs();
-                                if (ms < 0) return;
-                                param.args[1] = ms / 1000.0f;
-                            } catch (Throwable t) {
-                                log("folder spring duration setter error: " + t);
-                            }
-                        }
-                    });
-            log("HOOK OK launcher RtSpringAnimatorWrapper (folder spring duration)");
-        } catch (Throwable newerPathMissing) {
-
+        final Class<?> wrapperClass = XposedHelpers.findClassIfExists(
+                "com.android.launcher3.folder.RtSpringAnimatorWrapper", lpparam.classLoader);
+        if (wrapperClass != null) {
             try {
-                Class<?> managerClass = XposedHelpers.findClass(
-                        "com.android.launcher3.folder.OplusFolderAnimationManager",
-                        lpparam.classLoader);
-                XposedBridge.hookAllMethods(managerClass, "getAnimator", new XC_MethodHook() {
+                final FolderSpringDurationResolver.ResolvedSpringAccess access =
+                        FolderSpringDurationResolver.resolve(wrapperClass);
+                if (access == null) {
+                    log("HOOK FAIL launcher RtSpringAnimatorWrapper: unable to resolve spring response method");
+                    return;
+                }
+                // 初次创建: 构造后将 COUISpringForce 的 response 改为 ms/1000。
+                XposedBridge.hookMethod(access.wrapperConstructor, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        int ms = folderAnimMs();
-                        Object animator = param.getResult();
-                        if (ms > 0 && animator instanceof android.animation.Animator) {
-                            setFolderAnimatorDuration((android.animation.Animator) animator, ms);
+                        try {
+                            int ms = folderAnimMs();
+                            if (ms < 0) return;
+                            access.applyResponse(param.args[0], ms / 1000.0f);
+                        } catch (Throwable t) {
+                            log("folder spring duration ctor error: " + t);
                         }
                     }
                 });
-                log("HOOK OK OplusFolderAnimationManager#getAnimator (folder duration fallback)");
+                // 打开/关闭期间重入更新参数时同样覆盖 response。
+                XposedHelpers.findAndHookMethod(wrapperClass, "setBounceAndResponse",
+                        float.class, float.class, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                try {
+                                    int ms = folderAnimMs();
+                                    if (ms < 0) return;
+                                    param.args[1] = ms / 1000.0f;
+                                } catch (Throwable t) {
+                                    log("folder spring duration setter error: " + t);
+                                }
+                            }
+                        });
+                // 启动前再次同步 response，覆盖未调 setBounceAndResponse 的复用动画或实时改滑条场景。
+                if (access.springAnimationField != null) {
+                    try {
+                        XposedHelpers.findAndHookMethod(wrapperClass, "animateToFinalPosition",
+                                new XC_MethodHook() {
+                                    @Override
+                                    protected void beforeHookedMethod(MethodHookParam param) {
+                                        try {
+                                            int ms = folderAnimMs();
+                                            if (ms < 0) return;
+                                            access.applyResponseFromWrapper(param.thisObject, ms / 1000.0f);
+                                        } catch (Throwable t) {
+                                            log("folder spring duration start error: " + t);
+                                        }
+                                    }
+                                });
+                    } catch (Throwable ignored) {
+                    }
+                }
+                log("HOOK OK launcher RtSpringAnimatorWrapper (folder spring duration, force="
+                        + access.springForceField.getType().getName()
+                        + "#" + access.setResponseMethod.getName() + ")");
+                return;
             } catch (Throwable t) {
-                log("HOOK FAIL launcher folder animation duration fallback: " + t);
+                log("HOOK FAIL launcher RtSpringAnimatorWrapper (folder spring duration): " + t);
+                return;
             }
+        }
+
+        try {
+            Class<?> managerClass = XposedHelpers.findClass(
+                    "com.android.launcher3.folder.OplusFolderAnimationManager",
+                    lpparam.classLoader);
+            XposedBridge.hookAllMethods(managerClass, "getAnimator", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    int ms = folderAnimMs();
+                    Object animator = param.getResult();
+                    if (ms > 0 && animator instanceof android.animation.Animator) {
+                        setFolderAnimatorDuration((android.animation.Animator) animator, ms);
+                    }
+                }
+            });
+            log("HOOK OK OplusFolderAnimationManager#getAnimator (folder duration fallback)");
+        } catch (Throwable t) {
+            log("HOOK FAIL launcher folder animation duration fallback: " + t);
         }
     }
 
     private static void setFolderAnimatorDuration(android.animation.Animator animator, long ms) {
+        if (animator == null) return;
         if (animator instanceof android.animation.AnimatorSet) {
             for (android.animation.Animator child :
                     ((android.animation.AnimatorSet) animator).getChildAnimations()) {
@@ -1532,26 +1562,23 @@ public final class LauncherHooks {
         animator.setDuration(ms);
     }
 
-    // light 路径: 文件夹本体动画(ObjectAnimator+setDuration 常量)与 launcher 内容动画时长。
+    private static boolean isInFolderContentAnim() {
+        Integer depth = sFolderContentAnimDepth.get();
+        return depth != null && depth > 0;
+    }
+
+    // light 路径与桌面联动动画: 拆分为独立 try/catch 避免单方法内联或签名变更拖垮其余 Hook。
     public static void hookFolderLightDuration(final XC_LoadPackage.LoadPackageParam lpparam) {
+        final Class<?> animUtilClass = XposedHelpers.findClassIfExists(
+                "com.android.launcher3.anim.light.FolderAnimUtil", lpparam.classLoader);
+        if (animUtilClass == null) {
+            log("HOOK FAIL launcher FolderAnimUtil not found");
+            return;
+        }
+        int hooked = 0;
+
+        // 旧版 light 模式下 launcher 内容(hotseat/workspace/pageIndicator)动画时长; 17.6.3 已内联。
         try {
-            final Class<?> animUtilClass = XposedHelpers.findClass(
-                    "com.android.launcher3.anim.light.FolderAnimUtil", lpparam.classLoader);
-            final Class<?> folderClass = XposedHelpers.findClass(
-                    "com.android.launcher3.folder.Folder", lpparam.classLoader);
-            final Class<?> folderIconClass = XposedHelpers.findClass(
-                    "com.android.launcher3.folder.FolderIcon", lpparam.classLoader);
-            Class<?> propsHolderClass;
-            try {
-                propsHolderClass = XposedHelpers.findClass(
-                        "com.android.launcher3.anim.light.FolderAnimPropsHolder",
-                        lpparam.classLoader);
-            } catch (Throwable ignored) {
-                propsHolderClass = XposedHelpers.findClass(
-                        "com.android.launcher3.anim.light.animparams.FolderAnimPropsHolder",
-                        lpparam.classLoader);
-            }
-            // light 模式下 launcher 内容(hotseat/workspace/pageIndicator)动画时长。
             XposedHelpers.findAndHookMethod(animUtilClass, "getAnimDuration",
                     boolean.class, boolean.class, new XC_MethodHook() {
                         @Override
@@ -1565,52 +1592,153 @@ public final class LauncherHooks {
                             }
                         }
                     });
-            // light 模式文件夹本体缩放/位移/透明度动画: 遍历子动画统一 setDuration。
-            XposedHelpers.findAndHookMethod(animUtilClass, "getLightFolderContentAnimation",
-                    boolean.class, folderClass, folderIconClass, propsHolderClass, boolean.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            try {
-                                int ms = folderAnimMs();
-                                if (ms < 0) return;
-                                Object animatorSet = param.getResult();
-                                if (animatorSet instanceof android.animation.AnimatorSet) {
-                                    for (Object child : ((android.animation.AnimatorSet) animatorSet).getChildAnimations()) {
-                                        if (child instanceof android.animation.ValueAnimator) {
-                                            ((android.animation.ValueAnimator) child).setDuration(ms);
-                                        }
-                                    }
-                                }
-                            } catch (Throwable t) {
-                                log("folder light content error: " + t);
-                            }
-                        }
-                    });
+            hooked++;
+        } catch (Throwable ignored) {
+        }
 
-            XposedHelpers.findAndHookMethod(animUtilClass, "getSuperLightFolderContentAnimation",
-                    boolean.class, folderClass, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            try {
+        XC_MethodHook retimeResultHook = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                try {
+                    int ms = folderAnimMs();
+                    if (ms < 0) return;
+                    Object result = param.getResult();
+                    if (result instanceof android.animation.Animator) {
+                        setFolderAnimatorDuration((android.animation.Animator) result, ms);
+                    }
+                } catch (Throwable t) {
+                    log("folder light content error: " + t);
+                }
+            }
+        };
+
+        try {
+            if (!XposedBridge.hookAllMethods(animUtilClass, "getLightFolderContentAnimation",
+                    retimeResultHook).isEmpty()) {
+                hooked++;
+            }
+        } catch (Throwable t) {
+            log("HOOK FAIL FolderAnimUtil#getLightFolderContentAnimation: " + t);
+        }
+
+        // 同时兼容 ColorOS 16 (boolean, Folder) 与 ColorOS 17 (Folder, boolean)。
+        try {
+            if (!XposedBridge.hookAllMethods(animUtilClass, "getSuperLightFolderContentAnimation",
+                    retimeResultHook).isEmpty()) {
+                hooked++;
+            }
+        } catch (Throwable t) {
+            log("HOOK FAIL FolderAnimUtil#getSuperLightFolderContentAnimation: " + t);
+        }
+
+        try {
+            if (!XposedBridge.hookAllMethods(animUtilClass, "getCloseFolderDisbandAnimation",
+                    retimeResultHook).isEmpty()) {
+                hooked++;
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // getLauncherContentAnim 在返回前直接 start AnimatorSet 或封装 RenderValueAnimator。
+        try {
+            if (!XposedBridge.hookAllMethods(animUtilClass, "getLauncherContentAnim", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    Integer depth = sFolderContentAnimDepth.get();
+                    sFolderContentAnimDepth.set(depth == null ? 1 : depth + 1);
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    Integer depth = sFolderContentAnimDepth.get();
+                    if (depth == null || depth <= 1) {
+                        sFolderContentAnimDepth.remove();
+                    } else {
+                        sFolderContentAnimDepth.set(depth - 1);
+                    }
+                }
+            }).isEmpty()) {
+                XposedHelpers.findAndHookMethod(android.animation.AnimatorSet.class, "start",
+                        new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (!isInFolderContentAnim()) return;
                                 int ms = folderAnimMs();
                                 if (ms < 0) return;
-                                Object animatorSet = param.getResult();
-                                if (animatorSet instanceof android.animation.AnimatorSet) {
-                                    for (Object child : ((android.animation.AnimatorSet) animatorSet).getChildAnimations()) {
-                                        if (child instanceof android.animation.ValueAnimator) {
-                                            ((android.animation.ValueAnimator) child).setDuration(ms);
-                                        }
-                                    }
-                                }
-                            } catch (Throwable t) {
-                                log("folder super light content error: " + t);
+                                setFolderAnimatorDuration((android.animation.Animator) param.thisObject, ms);
+                            }
+                        });
+                Class<?> rtNodeAnim = XposedHelpers.findClassIfExists(
+                        "com.oplus.view.OplusRenderNodeAnimator", lpparam.classLoader);
+                if (rtNodeAnim != null) {
+                    XposedBridge.hookAllMethods(rtNodeAnim, "createRenderValueAnimator", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!isInFolderContentAnim()) return;
+                            int ms = folderAnimMs();
+                            if (ms < 0) return;
+                            if (param.args.length > 0 && param.args[0] instanceof android.animation.Animator) {
+                                setFolderAnimatorDuration((android.animation.Animator) param.args[0], ms);
                             }
                         }
                     });
-            log("HOOK OK launcher FolderAnimUtil (folder light duration)");
+                }
+                hooked++;
+            }
         } catch (Throwable t) {
-            log("HOOK FAIL launcher FolderAnimUtil (folder light duration): " + t);
+            log("HOOK FAIL FolderAnimUtil#getLauncherContentAnim: " + t);
+        }
+
+        log("HOOK OK launcher FolderAnimUtil (folder light/content duration, hooks=" + hooked + ")");
+    }
+
+    // 同步 OplusDepthController 壁纸缩放动画(folder_open_close)硬编码时长。
+    private static void hookFolderWallpaperDuration(final XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            Class<?> depthClass = XposedHelpers.findClassIfExists(
+                    "com.android.launcher3.uioverrides.states.OplusDepthController", lpparam.classLoader);
+            if (depthClass == null) return;
+            XposedHelpers.findAndHookMethod(depthClass, "getAnimationParams",
+                    String.class, boolean.class, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                if (!"folder_open_close".equals(param.args[0])) return;
+                                int ms = folderAnimMs();
+                                if (ms < 0) return;
+                                Object result = param.getResult();
+                                if (result instanceof android.os.Bundle bundle && bundle.containsKey("duration")) {
+                                    bundle.putInt("duration", ms);
+                                }
+                            } catch (Throwable t) {
+                                log("folder wallpaper duration hook error: " + t);
+                            }
+                        }
+                    });
+            log("HOOK OK launcher OplusDepthController#getAnimationParams (folder wallpaper duration)");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // 同步任务栏文件夹(折叠屏/平板)打开关闭时长。
+    private static void hookTaskBarFolderDuration(final XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            Class<?> managerClass = XposedHelpers.findClassIfExists(
+                    "com.android.launcher3.folder.taskbar.TaskBarFolderAnimationManager",
+                    lpparam.classLoader);
+            if (managerClass == null) return;
+            XposedBridge.hookAllMethods(managerClass, "getAnimator", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    int ms = folderAnimMs();
+                    Object animator = param.getResult();
+                    if (ms > 0 && animator instanceof android.animation.Animator) {
+                        setFolderAnimatorDuration((android.animation.Animator) animator, ms);
+                    }
+                }
+            });
+            log("HOOK OK launcher TaskBarFolderAnimationManager#getAnimator (folder duration)");
+        } catch (Throwable ignored) {
         }
     }
 
