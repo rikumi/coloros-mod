@@ -30,6 +30,7 @@ final class GestureTouchReplayHooks {
     private static final Map<String, Boolean> CAPTURED_INPUT = new LinkedHashMap<>();
     private static final Map<String, Long> MBACK_PHYSICAL_UP = new ConcurrentHashMap<>();
     private static final Set<String> MBACK_PHYSICAL_CANCEL = ConcurrentHashMap.newKeySet();
+    private static final Map<Integer, Integer> BOTTOM_EDGE_TOP = new ConcurrentHashMap<>();
     private static final Map<String, List<DeferredMotion>> PENDING = new LinkedHashMap<>();
     private static final class DeferredMotion {
         final Object injector;
@@ -59,10 +60,13 @@ final class GestureTouchReplayHooks {
                     MotionEvent up = (MotionEvent) param.args[1];
                     MotionEvent reference = down != null ? down : up;
                     if (reference == null || usesNativeLandscapeInput(reference)) return;
+                    int display = displayId(reference);
+                    long downTime = reference.getDownTime();
                     if (!readBool(KEY_MBACK_ENABLED, false)
                             && !readBool(KEY_GESTURE_TOUCH_THROUGH_ENABLED, false)
-                            && !wasConsumed(displayId(reference), reference.getDownTime())
-                            && !isPending(displayId(reference), reference.getDownTime())) return;
+                            && !wasConsumed(display, downTime)
+                            && !isPending(display, downTime)) return;
+                    if (isUntrackedAboveBottom(display, downTime, reference)) return;
                     Object target = param.thisObject;
                     // SideGestureDetector queues handleValidTouchEvent on this same main
                     // looper before asking the injector to replay the unclaimed touch.
@@ -110,10 +114,14 @@ final class GestureTouchReplayHooks {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     if (!active || Boolean.TRUE.equals(REPLAYING.get())) return;
                     MotionEvent event = (MotionEvent) param.args[0];
-                    if (event == null || usesNativeLandscapeInput(event) || (!readBool(KEY_MBACK_ENABLED, false)
+                    if (event == null || usesNativeLandscapeInput(event)) return;
+                    int display = displayId(event);
+                    long downTime = event.getDownTime();
+                    if (!readBool(KEY_MBACK_ENABLED, false)
                             && !readBool(KEY_GESTURE_TOUCH_THROUGH_ENABLED, false)
-                            && !wasConsumed(displayId(event), event.getDownTime())
-                            && !isPending(displayId(event), event.getDownTime()))) return;
+                            && !wasConsumed(display, downTime)
+                            && !isPending(display, downTime)) return;
+                    if (isUntrackedAboveBottom(display, downTime, event)) return;
                     MotionEvent copy = MotionEvent.obtain(event);
                     Object target = param.thisObject;
                     if (MAIN.post(() -> {
@@ -150,12 +158,15 @@ final class GestureTouchReplayHooks {
                     int eventDisplay = displayId(event);
                     String key = eventDisplay + ":" + event.getDownTime();
                     if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                        if (!readBool(KEY_MBACK_ENABLED, false)
-                                && !readBool(KEY_GESTURE_TOUCH_THROUGH_ENABLED, false)) return;
                         android.graphics.Point size = (android.graphics.Point) XposedHelpers.getObjectField(
                                 param.thisObject, "mDisplaySize");
                         Object config = XposedHelpers.getObjectField(param.thisObject, "mSideGestureConfiguration");
                         int bottom = ((Number) XposedHelpers.callMethod(config, "getBottomGestureAreaHeight")).intValue();
+                        if (size != null && size.y > 0 && bottom > 0) {
+                            BOTTOM_EDGE_TOP.put(eventDisplay, size.y - bottom);
+                        }
+                        if (!readBool(KEY_MBACK_ENABLED, false)
+                                && !readBool(KEY_GESTURE_TOUCH_THROUGH_ENABLED, false)) return;
                         if (event.getRawY() < size.y - bottom) return;
                         synchronized (CAPTURED_INPUT) {
                             CAPTURED_INPUT.put(key, true);
@@ -275,6 +286,21 @@ final class GestureTouchReplayHooks {
         synchronized (CAPTURED_INPUT) { CAPTURED_INPUT.clear(); }
         MBACK_PHYSICAL_UP.clear();
         MBACK_PHYSICAL_CANCEL.clear();
+        BOTTOM_EDGE_TOP.clear();
+    }
+
+    private static boolean isCaptured(int display, long downTime) {
+        synchronized (CAPTURED_INPUT) {
+            return CAPTURED_INPUT.containsKey(display + ":" + downTime);
+        }
+    }
+
+    private static boolean isUntrackedAboveBottom(int display, long downTime, MotionEvent event) {
+        if (isCaptured(display, downTime) || wasConsumed(display, downTime) || isPending(display, downTime)) {
+            return false;
+        }
+        Integer bottomTop = BOTTOM_EDGE_TOP.get(display);
+        return bottomTop != null && event.getRawY() < bottomTop;
     }
 
     private static void remember(int display, long downTime, boolean block) {
