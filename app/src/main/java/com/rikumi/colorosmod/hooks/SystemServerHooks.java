@@ -1537,6 +1537,7 @@ public final class SystemServerHooks {
 
     public static void hookRecentsSwipeUpKillSystemServer(
             final XC_LoadPackage.LoadPackageParam lpparam) {
+        RecentsServerKillHooks.hook(lpparam);
         try {
             final Class<?> amsCls = XposedHelpers.findClass(
                     "com.android.server.am.ActivityManagerService", lpparam.classLoader);
@@ -1546,7 +1547,7 @@ public final class SystemServerHooks {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             try {
-
+                                RecentsServerKillHooks.attachAms(param.thisObject);
                                 if (!readBool(KEY_RECENTS_SWIPE_UP_KILL_ENABLED, false)
                                         && !readBool(
                                                 KEY_RECENTS_SWIPE_UP_KILL_SUBSIDIARY_ENABLED,
@@ -1565,8 +1566,24 @@ public final class SystemServerHooks {
                                 if (uid != sLauncherUid) return;
                                 final String arg = (String) param.args[0];
                                 if (arg == null || (!arg.startsWith("cmtask:")
-                                        && !arg.startsWith("cmpkg:") && !arg.equals("cmwait:"))) return;
+                                        && !arg.startsWith("cmpkg:")
+                                        && !arg.startsWith("cmrecents:")
+                                        && !arg.startsWith("cmremove:")
+                                        && !arg.equals("cmwait:"))) return;
                                 param.setResult(null); // 跳过原方法, 不做"只杀后台"的弱处理
+                                if (arg.startsWith("cmrecents:")) {
+                                    RecentsServerKillHooks.noteLauncherCleanSignal(
+                                            "cmrecents:all".equals(arg));
+                                    return;
+                                }
+                                if (arg.startsWith("cmremove:")) {
+                                    try {
+                                        int removeTaskId = Integer.parseInt(arg.substring(9));
+                                        RecentsServerKillHooks.removeTaskDirectly(
+                                                param.thisObject, removeTaskId);
+                                    } catch (Throwable ignored) { }
+                                    return;
+                                }
                                 if (arg.equals("cmwait:")) {
                                     try {
                                         RecentsKillCompletion.await(sKillThreads, 15000L);
@@ -1589,27 +1606,17 @@ public final class SystemServerHooks {
                                     } catch (Throwable e) {
                                         return;
                                     }
-                                    Thread killThread = new Thread(new Runnable() {
-                                        @Override public void run() {
-                                            try {
-                                                try { Thread.sleep(300L); }
-                                                catch (InterruptedException e) {
-                                                    Thread.currentThread().interrupt();
-                                                    return;
-                                                }
-                                                long id = android.os.Binder.clearCallingIdentity();
-                                                try { killTaskProcess(ams, taskId); }
-                                                finally { android.os.Binder.restoreCallingIdentity(id); }
-                                            } finally {
-                                                sKillThreads.remove(Thread.currentThread());
-                                            }
+                                    if (!RecentsServerKillHooks.markTaskKillScheduled(taskId)) return;
+                                    submitRecentsKillWorker("ColorOSMod-KillTask", () -> {
+                                        try { Thread.sleep(300L); }
+                                        catch (InterruptedException e) {
+                                            Thread.currentThread().interrupt();
+                                            return;
                                         }
-                                    }, "ColorOSMod-KillTask");
-                                    synchronized (sKillThreads) {
-                                        sKillThreads.add(killThread);
-                                        try { killThread.start(); }
-                                        catch (Throwable t) { sKillThreads.remove(killThread); throw t; }
-                                    }
+                                        long id = android.os.Binder.clearCallingIdentity();
+                                        try { killTaskProcess(ams, taskId); }
+                                        finally { android.os.Binder.restoreCallingIdentity(id); }
+                                    });
                                     return;
                                 }
                                 // userId 来自被划掉任务的 TaskKey，不能用 Launcher 自身用户。
@@ -1618,49 +1625,17 @@ public final class SystemServerHooks {
                                 if (separator < 0) return;
                                 final int userId = Integer.parseInt(arg.substring(6, separator));
                                 final String pkg = arg.substring(separator + 1);
-                                if (userId < 0 || pkg.isEmpty()) return;
-                                Thread killThread = new Thread(new Runnable() {
-                                    @Override public void run() {
-                                        try {
-                                            try { Thread.sleep(300L); }
-                                            catch (InterruptedException e) {
-                                                Thread.currentThread().interrupt();
-                                                return;
-                                            }
-                                            long ident = android.os.Binder.clearCallingIdentity();
-                                            try {
-                                                java.util.Map<Integer, Integer> processes = null;
-                                                try { processes = capturePackageProcesses(ams, pkg, userId); }
-                                                catch (Throwable error) {
-                                                    // Snapshot failure must never prevent the existing force-stop.
-                                                    sRecentsKillFailed.set(true);
-                                                    log("recents process snapshot failed: " + error);
-                                                }
-                                                XposedHelpers.callMethod(
-                                                        ams, "forceStopPackage", pkg, userId);
-                                                if (processes != null) {
-                                                    RecentsKillCompletion.awaitProcesses(processes,
-                                                            pid -> (Integer) XposedHelpers.callStaticMethod(
-                                                                    android.os.Process.class, "getUidForPid", pid),
-                                                            10000L);
-                                                }
-                                            } catch (Throwable t) {
-                                                sRecentsKillFailed.set(true);
-                                                log("!!! recents_swipe_up_kill forceStopPackage "
-                                                        + pkg + " failed: " + t);
-                                            } finally {
-                                                android.os.Binder.restoreCallingIdentity(ident);
-                                            }
-                                        } finally {
-                                            sKillThreads.remove(Thread.currentThread());
-                                        }
+                                if (userId < 0 || pkg.isEmpty()
+                                        || RecentsServerKillHooks.isProtectedPackage(pkg)) return;
+                                if (!RecentsServerKillHooks.markForceStopScheduled(userId, pkg)) return;
+                                submitRecentsKillWorker("ColorOSMod-ForceStop", () -> {
+                                    try { Thread.sleep(300L); }
+                                    catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                        return;
                                     }
-                                }, "ColorOSMod-ForceStop");
-                                synchronized (sKillThreads) {
-                                    sKillThreads.add(killThread);
-                                    try { killThread.start(); }
-                                    catch (Throwable t) { sKillThreads.remove(killThread); throw t; }
-                                }
+                                    forceStopAndAwait(ams, pkg, userId);
+                                });
                             } catch (Throwable ignored) { }
                         }
                     });
@@ -1668,6 +1643,51 @@ public final class SystemServerHooks {
         } catch (Throwable t) {
             log("HOOK FAIL ActivityManagerService#killBackgroundProcesses "
                     + "(recents swipe up kill) :: " + Log.getStackTraceString(t));
+        }
+    }
+
+    static void submitRecentsKillWorker(String name, Runnable task) {
+        Thread killThread = new Thread(() -> {
+            try {
+                task.run();
+            } finally {
+                sKillThreads.remove(Thread.currentThread());
+            }
+        }, name);
+        synchronized (sKillThreads) {
+            sKillThreads.add(killThread);
+            try {
+                killThread.start();
+            } catch (Throwable t) {
+                sKillThreads.remove(killThread);
+                throw t;
+            }
+        }
+    }
+
+    static void forceStopAndAwait(Object ams, String pkg, int userId) {
+        if (ams == null || pkg == null || pkg.isEmpty() || userId < 0) return;
+        long ident = android.os.Binder.clearCallingIdentity();
+        try {
+            java.util.Map<Integer, Integer> processes = null;
+            try { processes = capturePackageProcesses(ams, pkg, userId); }
+            catch (Throwable error) {
+                // Snapshot failure must never prevent the existing force-stop.
+                sRecentsKillFailed.set(true);
+                log("recents process snapshot failed: " + error);
+            }
+            XposedHelpers.callMethod(ams, "forceStopPackage", pkg, userId);
+            if (processes != null) {
+                RecentsKillCompletion.awaitProcesses(processes,
+                        pid -> (Integer) XposedHelpers.callStaticMethod(
+                                android.os.Process.class, "getUidForPid", pid),
+                        10000L);
+            }
+        } catch (Throwable t) {
+            sRecentsKillFailed.set(true);
+            log("!!! recents_swipe_up_kill forceStopPackage " + pkg + " failed: " + t);
+        } finally {
+            android.os.Binder.restoreCallingIdentity(ident);
         }
     }
 
@@ -1689,7 +1709,7 @@ public final class SystemServerHooks {
     }
 
     // 杀掉某个任务所在的进程(不整包强杀)。ATMS 经 AMS.mAtmInternal 的 this$0 拿到。
-    private static void killTaskProcess(Object ams, int taskId) {
+    static void killTaskProcess(Object ams, int taskId) {
         try {
             Object atmInternal = XposedHelpers.getObjectField(ams, "mAtmInternal");
             Object atms = XposedHelpers.getObjectField(atmInternal, "this$0");
@@ -1766,6 +1786,7 @@ public final class SystemServerHooks {
 
     public static void cleanupForHotReload() {
         RecentFreeformHistoryHooks.cleanupForHotReload();
+        RecentsServerKillHooks.cleanup();
         synchronized (MUTE_LOCK) {
             cancelPendingMuteLocked();
             // canHotReload rejects active mute, but restore defensively before dropping sPamExt.

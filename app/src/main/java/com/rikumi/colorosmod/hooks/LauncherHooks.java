@@ -2231,13 +2231,21 @@ public final class LauncherHooks {
 
     public static void hookRecentsSwipeUpKill(final XC_LoadPackage.LoadPackageParam lpparam) {
         RecentsClearMemoryHooks.hook(lpparam);
+        hookRecentsCleanSignals(lpparam);
+
+        Class<?> recentsViewClass = XposedHelpers.findClassIfExists(
+                "com.android.quickstep.views.OplusRecentsViewImpl", lpparam.classLoader);
+        if (recentsViewClass == null) {
+            recentsViewClass = XposedHelpers.findClassIfExists(
+                    "com.android.quickstep.views.LauncherRecentsView", lpparam.classLoader);
+        }
+
         // (1) 单卡上划
-        try {
-            XposedHelpers.findAndHookMethod(
-                    "com.android.quickstep.views.OplusRecentsViewImpl",
-                    lpparam.classLoader, "removeTask",
-                    "com.android.quickstep.views.TaskView",
-                    new XC_MethodHook() {
+        if (recentsViewClass != null) {
+            try {
+                Class<?> removeOwner = findMethodOwner(recentsViewClass, "removeTask", 1);
+                if (removeOwner != null) {
+                    XposedBridge.hookAllMethods(removeOwner, "removeTask", new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             try {
@@ -2246,28 +2254,36 @@ public final class LauncherHooks {
                                 sPendingRemoveId.set(null);
                                 sPendingExtraTaskIds.set(null);
                                 sPendingKillTaskId.set(null);
+                                if (param.args.length != 1 || param.args[0] == null) return;
                                 boolean kill =
                                         readBool(KEY_RECENTS_SWIPE_UP_KILL_ENABLED, false);
                                 boolean subsidiary = readBool(
                                         KEY_RECENTS_SWIPE_UP_KILL_SUBSIDIARY_ENABLED, false);
                                 if (!kill && !subsidiary) return;
-                                Object task = XposedHelpers.callMethod(param.args[0], "getTask");
-                                if (task == null) return;
-                                Object key = XposedHelpers.getObjectField(task, "key");
-                                if (key == null) return;
-                                String pkg = (String) XposedHelpers.callMethod(
-                                        key, "getPackageName");
-                                if (pkg == null || pkg.isEmpty()) return;
-                                int taskId = (Integer) XposedHelpers.getObjectField(key, "id");
-                                int userId = XposedHelpers.getIntField(key, "userId");
+                                Context ctx = (Context) XposedHelpers.callMethod(
+                                        param.thisObject, "getContext");
+                                requestRecentsCleanWindow(ctx, false);
+
+                                java.util.List<Object> keys =
+                                        RecentsTaskKeyResolver.extractTaskKeysFromView(param.args[0]);
+                                if (keys.isEmpty()) return;
+                                RecentsTaskKeyResolver.TaskKeyInfo info =
+                                        RecentsTaskKeyResolver.resolve(keys.get(0));
+                                if (info == null || info.packageName == null
+                                        || info.packageName.isEmpty() || info.userId < 0) return;
+
+                                String pkg = info.packageName;
+                                int taskId = info.taskId;
+                                int userId = info.userId;
                                 sPendingKillUser.set(userId);
-                                // 卡片必须无条件移除(见 after), 否则划掉它不会消失。
-                                sPendingRemoveId.set(taskId);
+                                if (taskId >= 0) {
+                                    // 卡片必须无条件移除(见 after), 否则划掉它不会消失。
+                                    sPendingRemoveId.set(taskId);
+                                }
 
                                 // 主/附属判定: 任务的根组件是否属于该包的 launcher 入口。
                                 Boolean main = subsidiary
-                                        ? isMainTask((Context) XposedHelpers.callMethod(
-                                                param.thisObject, "getContext"), key)
+                                        ? isMainTask(ctx, info)
                                         : null;
 
                                 if (Boolean.TRUE.equals(main)) {
@@ -2277,11 +2293,10 @@ public final class LauncherHooks {
                                     collectTaskIdsOfPkg(param.thisObject, pkg, userId, others, taskId);
                                     if (!others.isEmpty()) {
                                         sPendingExtraTaskIds.set(others);
-
                                         sPendingKillPkg.set(pkg);
                                         return;
                                     }
-                                } else if (kill && Boolean.FALSE.equals(main)) {
+                                } else if (kill && Boolean.FALSE.equals(main) && taskId >= 0) {
                                     // 划掉附属任务: 只杀它自己所在进程, 主进程要留着
                                     sPendingKillTaskId.set(taskId);
                                     return;
@@ -2306,20 +2321,17 @@ public final class LauncherHooks {
                                 sPendingRemoveId.set(null);
                                 sPendingExtraTaskIds.set(null);
                                 sPendingKillTaskId.set(null);
-                                if (removeId == null) return;
+                                if (removeId == null && pkg == null && killTaskId == null) return;
                                 Context ctx = (Context) XposedHelpers.callMethod(
                                         param.thisObject, "getContext");
 
-                                Object amw = XposedHelpers.callStaticMethod(
-                                        XposedHelpers.findClass(
-                                                "com.android.systemui.shared.system.ActivityManagerWrapper",
-                                                lpparam.classLoader),
-                                        "getInstance");
-                                XposedHelpers.callMethod(amw, "removeTask", removeId);
+                                if (removeId != null) {
+                                    removeTaskViaSystemOrWrapper(ctx, lpparam.classLoader, removeId);
+                                }
                                 // 划掉主任务时, 附属任务一并从最近任务里移除
                                 if (extra != null) {
                                     for (Integer id : extra) {
-                                        XposedHelpers.callMethod(amw, "removeTask", id);
+                                        removeTaskViaSystemOrWrapper(ctx, lpparam.classLoader, id);
                                     }
                                 }
                                 if (pkg != null && userId != null) {
@@ -2330,80 +2342,184 @@ public final class LauncherHooks {
                             } catch (Throwable ignored) { }
                         }
                     });
-            log("HOOK OK OplusRecentsViewImpl#removeTask (recents swipe up kill)");
-        } catch (Throwable t) {
-            log("HOOK FAIL OplusRecentsViewImpl#removeTask (recents swipe up kill) :: "
-                    + Log.getStackTraceString(t));
+                    log("HOOK OK " + removeOwner.getSimpleName() + "#removeTask (recents swipe up kill)");
+                }
+            } catch (Throwable t) {
+                log("HOOK FAIL recents#removeTask (recents swipe up kill) :: "
+                        + Log.getStackTraceString(t));
+            }
+
+            // (2) 点击"全部清除": 系统只会把未锁定的卡片划掉, 这里算出哪些包会被清空并强杀。
+            try {
+                Class<?> dismissOwner = findMethodOwner(recentsViewClass, "dismissAllTasks", 1);
+                if (dismissOwner != null) {
+                    XposedHelpers.findAndHookMethod(
+                            dismissOwner, "dismissAllTasks",
+                            View.class,
+                            new XC_MethodHook() {
+                                @Override
+                                protected void beforeHookedMethod(MethodHookParam param) {
+                                    try {
+                                        if (!readBool(KEY_RECENTS_SWIPE_UP_KILL_ENABLED, false)) return;
+                                        Context ctx = (Context) XposedHelpers.callMethod(
+                                                param.thisObject, "getContext");
+                                        requestRecentsCleanWindow(ctx, true);
+                                        if (RecentsClearMemoryHooks.handlesClearAll()) return;
+                                        // 被锁定的卡片不会被清掉, 所以这些包清除后仍有任务, 不能杀。
+                                        java.util.Set<String> keep = new java.util.HashSet<>();
+                                        java.util.Set<String> all = new java.util.HashSet<>();
+                                        int n = (Integer) XposedHelpers.callMethod(
+                                                param.thisObject, "getTaskViewCount");
+                                        for (int i = 0; i < n; i++) {
+                                            Object tv = XposedHelpers.callMethod(
+                                                    param.thisObject, "getTaskViewAt", i);
+                                            if (tv == null) continue;
+                                            boolean locked = isLockedTaskView(tv, lpparam);
+                                            for (Object keyObj : RecentsTaskKeyResolver.extractTaskKeysFromView(tv)) {
+                                                RecentsTaskKeyResolver.TaskKeyInfo info =
+                                                        RecentsTaskKeyResolver.resolve(keyObj);
+                                                if (info == null || info.packageName == null
+                                                        || info.packageName.isEmpty() || info.userId < 0) continue;
+                                                String target = info.userId + ":" + info.packageName;
+                                                all.add(target);
+                                                if (locked) keep.add(target);
+                                            }
+                                        }
+
+                                        for (String target : all) {
+                                            if (keep.contains(target)) continue;
+                                            int separator = target.indexOf(':');
+                                            requestForceStop(ctx, target.substring(separator + 1),
+                                                    Integer.parseInt(target.substring(0, separator)));
+                                        }
+                                    } catch (Throwable ignored) { }
+                                }
+                            });
+                    log("HOOK OK " + dismissOwner.getSimpleName() + "#dismissAllTasks (recents swipe up kill)");
+                }
+            } catch (Throwable t) {
+                log("HOOK FAIL recents#dismissAllTasks (recents swipe up kill) :: "
+                        + Log.getStackTraceString(t));
+            }
         }
 
-        // (2) 点击"全部清除": 系统只会把未锁定的卡片划掉, 这里算出哪些包会被清空并强杀。
         try {
-            XposedHelpers.findAndHookMethod(
-                    "com.android.quickstep.views.OplusRecentsViewImpl",
-                    lpparam.classLoader, "dismissAllTasks",
-                    View.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            try {
-                                if (!readBool(KEY_RECENTS_SWIPE_UP_KILL_ENABLED, false)) return;
-                                if (RecentsClearMemoryHooks.handlesClearAll()) return;
-                                Context ctx = (Context) XposedHelpers.callMethod(
-                                        param.thisObject, "getContext");
-                                // 被锁定的卡片不会被清掉, 所以这些包清除后仍有任务, 不能杀。
-                                java.util.Set<String> keep = new java.util.HashSet<>();
-                                java.util.Set<String> all = new java.util.HashSet<>();
-                                int n = (Integer) XposedHelpers.callMethod(
-                                        param.thisObject, "getTaskViewCount");
-                                for (int i = 0; i < n; i++) {
-                                    Object tv = XposedHelpers.callMethod(
-                                            param.thisObject, "getTaskViewAt", i);
-                                    if (tv == null) continue;
-                                    Object task = XposedHelpers.callMethod(tv, "getTask");
-                                    if (task == null) continue;
-                                    Object key = XposedHelpers.getObjectField(task, "key");
-                                    if (key == null) continue;
-                                    String pkg = (String) XposedHelpers.callMethod(
-                                            key, "getPackageName");
-                                    if (pkg == null || pkg.isEmpty()) continue;
-                                    String target = XposedHelpers.getIntField(key, "userId") + ":" + pkg;
-                                    all.add(target);
-                                    if (isLockedTaskView(tv, lpparam)) keep.add(target);
-                                }
-
-                                for (String target : all) {
-                                    if (keep.contains(target)) continue;
-                                    int separator = target.indexOf(':');
-                                    requestForceStop(ctx, target.substring(separator + 1),
-                                            Integer.parseInt(target.substring(0, separator)));
-                                }
-                            } catch (Throwable ignored) { }
-                        }
-                    });
-            log("HOOK OK OplusRecentsViewImpl#dismissAllTasks (recents swipe up kill)");
-        } catch (Throwable t) {
-            log("HOOK FAIL OplusRecentsViewImpl#dismissAllTasks (recents swipe up kill) :: "
-                    + Log.getStackTraceString(t));
-        }
-
-        try {
-            Class<?> killWrapper = XposedHelpers.findClass(
+            Class<?> killWrapper = XposedHelpers.findClassIfExists(
                     "com.oplus.quickstep.memory.KillAppWrapper", lpparam.classLoader);
-            XposedHelpers.findAndHookMethod(killWrapper, "forceStopAppList",
-                    Context.class, java.util.ArrayList.class, String.class, boolean.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            try {
-                                if (!readBool(KEY_RECENTS_SWIPE_UP_KILL_ENABLED, false)) return;
-                                param.args[3] = Boolean.TRUE; // 13 STOP -> 11 KILL_OR_STOP
-                            } catch (Throwable ignored) { }
-                        }
-                    });
-            log("HOOK OK KillAppWrapper#forceStopAppList (recents swipe up kill)");
+            if (killWrapper != null) {
+                XposedHelpers.findAndHookMethod(killWrapper, "forceStopAppList",
+                        Context.class, java.util.ArrayList.class, String.class, boolean.class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                try {
+                                    if (!readBool(KEY_RECENTS_SWIPE_UP_KILL_ENABLED, false)) return;
+                                    param.args[3] = Boolean.TRUE; // 13 STOP -> 11 KILL_OR_STOP
+                                } catch (Throwable ignored) { }
+                            }
+                        });
+                log("HOOK OK KillAppWrapper#forceStopAppList (recents swipe up kill)");
+            }
         } catch (Throwable t) {
             log("HOOK FAIL KillAppWrapper#forceStopAppList :: " + Log.getStackTraceString(t));
         }
+    }
+
+    // 监听永不混淆的 Osense / Athena 传输通道，向 system_server 发送多任务清理窗口信号。
+    private static void hookRecentsCleanSignals(final XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            Class<?> osense = XposedHelpers.findClassIfExists(
+                    "com.oplus.osense.OsenseResEventClient", lpparam.classLoader);
+            if (osense != null) {
+                XposedHelpers.findAndHookMethod(osense, "requestSceneAction",
+                        android.os.Bundle.class, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                try {
+                                    if (!readBool(KEY_RECENTS_SWIPE_UP_KILL_ENABLED, false)
+                                            && !readBool(KEY_RECENTS_SWIPE_UP_KILL_SUBSIDIARY_ENABLED, false)) {
+                                        return;
+                                    }
+                                    if (!(param.args[0] instanceof android.os.Bundle request)) return;
+                                    if (!"SCENE_SPECIAL_REQUEST".equals(request.getString("action"))
+                                            || !"clean".equals(request.getString("policy"))) {
+                                        return;
+                                    }
+                                    android.os.Bundle clearParams = request.getBundle("clear_params");
+                                    if (clearParams == null) return;
+                                    String caller = clearParams.getString("caller_package");
+                                    if (caller != null && !"com.oplus.recents".equals(caller)
+                                            && !"com.android.launcher".equals(caller)) {
+                                        return;
+                                    }
+                                    boolean clearAll = clearParams.getBoolean("clear_task", false);
+                                    requestRecentsCleanWindow(currentApplication(), clearAll);
+                                } catch (Throwable ignored) { }
+                            }
+                        });
+                log("HOOK OK OsenseResEventClient#requestSceneAction (recents clean signal)");
+            }
+        } catch (Throwable t) {
+            log("HOOK FAIL OsenseResEventClient#requestSceneAction (recents clean signal): " + t);
+        }
+
+        try {
+            XposedHelpers.findAndHookMethod("android.app.ContextImpl", lpparam.classLoader,
+                    "startService", android.content.Intent.class, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            try {
+                                if (!readBool(KEY_RECENTS_SWIPE_UP_KILL_ENABLED, false)
+                                        && !readBool(KEY_RECENTS_SWIPE_UP_KILL_SUBSIDIARY_ENABLED, false)) {
+                                    return;
+                                }
+                                if (!(param.args[0] instanceof android.content.Intent intent)) return;
+                                if (!"com.oplus.athena".equals(intent.getPackage())
+                                        || !"oplus.intent.action.REQUEST_APP_CLEAN_RUNNING".equals(intent.getAction())) {
+                                    return;
+                                }
+                                android.os.Bundle extras = intent.getExtras();
+                                if (extras == null) return;
+                                String caller = extras.getString("caller_package");
+                                if (caller != null && !"com.oplus.recents".equals(caller)
+                                        && !"com.android.launcher".equals(caller)) {
+                                    return;
+                                }
+                                boolean clearAll = extras.getBoolean("clear_task", false);
+                                Context ctx = param.thisObject instanceof Context c ? c : currentApplication();
+                                requestRecentsCleanWindow(ctx, clearAll);
+                            } catch (Throwable ignored) { }
+                        }
+                    });
+            log("HOOK OK ContextImpl#startService (recents clean signal)");
+        } catch (Throwable t) {
+            log("HOOK FAIL ContextImpl#startService (recents clean signal): " + t);
+        }
+    }
+
+    private static Class<?> findMethodOwner(Class<?> start, String name, int paramCount) {
+        for (Class<?> c = start; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
+                if (name.equals(m.getName()) && m.getParameterCount() == paramCount) {
+                    return c;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void removeTaskViaSystemOrWrapper(Context ctx, ClassLoader cl, int taskId) {
+        if (taskId < 0) return;
+        try {
+            Class<?> amwCls = XposedHelpers.findClassIfExists(
+                    "com.android.systemui.shared.system.ActivityManagerWrapper", cl);
+            if (amwCls != null) {
+                Object amw = XposedHelpers.callStaticMethod(amwCls, "getInstance");
+                XposedHelpers.callMethod(amw, "removeTask", taskId);
+                return;
+            }
+        } catch (Throwable ignored) { }
+        requestRemoveTask(ctx, taskId);
     }
 
     private static int countTaskViewsOfPkg(Object recentsView, String pkg, int userId) {
@@ -2413,12 +2529,12 @@ public final class LauncherHooks {
             for (int i = 0; i < n; i++) {
                 Object tv = XposedHelpers.callMethod(recentsView, "getTaskViewAt", i);
                 if (tv == null) continue;
-                Object task = XposedHelpers.callMethod(tv, "getTask");
-                if (task == null) continue;
-                Object key = XposedHelpers.getObjectField(task, "key");
-                if (key == null) continue;
-                if (XposedHelpers.getIntField(key, "userId") == userId
-                        && pkg.equals(XposedHelpers.callMethod(key, "getPackageName"))) count++;
+                for (Object keyObj : RecentsTaskKeyResolver.extractTaskKeysFromView(tv)) {
+                    RecentsTaskKeyResolver.TaskKeyInfo info = RecentsTaskKeyResolver.resolve(keyObj);
+                    if (info != null && info.userId == userId && pkg.equals(info.packageName)) {
+                        count++;
+                    }
+                }
             }
         } catch (Throwable ignored) { }
         return count;
@@ -2432,43 +2548,29 @@ public final class LauncherHooks {
             for (int i = 0; i < n; i++) {
                 Object tv = XposedHelpers.callMethod(recentsView, "getTaskViewAt", i);
                 if (tv == null) continue;
-                Object task = XposedHelpers.callMethod(tv, "getTask");
-                if (task == null) continue;
-                Object key = XposedHelpers.getObjectField(task, "key");
-                if (key == null) continue;
-                if (XposedHelpers.getIntField(key, "userId") != userId
-                        || !pkg.equals(XposedHelpers.callMethod(key, "getPackageName"))) continue;
-                int id = (Integer) XposedHelpers.getObjectField(key, "id");
-                if (id != excludeId) out.add(id);
+                for (Object keyObj : RecentsTaskKeyResolver.extractTaskKeysFromView(tv)) {
+                    RecentsTaskKeyResolver.TaskKeyInfo info = RecentsTaskKeyResolver.resolve(keyObj);
+                    if (info == null || info.userId != userId || !pkg.equals(info.packageName)) continue;
+                    if (info.taskId >= 0 && info.taskId != excludeId) out.add(info.taskId);
+                }
             }
         } catch (Throwable ignored) { }
     }
 
-    private static Boolean isMainTask(Context ctx, Object key) {
+    private static Boolean isMainTask(Context ctx, RecentsTaskKeyResolver.TaskKeyInfo info) {
         try {
-            String pkg = (String) XposedHelpers.callMethod(key, "getPackageName");
-            if (pkg == null) return null;
-            android.content.ComponentName base = null;
-            try {
-                Object baseIntent = XposedHelpers.getObjectField(key, "baseIntent");
-                base = (android.content.ComponentName) XposedHelpers.callMethod(
-                        baseIntent, "getComponent");
-            } catch (Throwable ignored) { }
-            if (base == null) {
-                base = (android.content.ComponentName) XposedHelpers.callMethod(
-                        key, "getComponent");
-            }
-            if (base == null) return null;
+            if (ctx == null || info == null || info.packageName == null || info.baseComponent == null
+                    || info.userId < 0) return null;
             android.content.pm.LauncherApps la =
                     (android.content.pm.LauncherApps) ctx.getSystemService(
                             Context.LAUNCHER_APPS_SERVICE);
             if (la == null) return null;
             java.util.List<android.content.pm.LauncherActivityInfo> list =
-                    la.getActivityList(pkg, (android.os.UserHandle) XposedHelpers.callStaticMethod(
-                            android.os.UserHandle.class, "of", XposedHelpers.getIntField(key, "userId")));
+                    la.getActivityList(info.packageName, (android.os.UserHandle) XposedHelpers.callStaticMethod(
+                            android.os.UserHandle.class, "of", info.userId));
             if (list == null || list.isEmpty()) return null;
-            for (android.content.pm.LauncherActivityInfo info : list) {
-                if (base.equals(info.getComponentName())) return Boolean.TRUE;
+            for (android.content.pm.LauncherActivityInfo item : list) {
+                if (info.baseComponent.equals(item.getComponentName())) return Boolean.TRUE;
             }
             return Boolean.FALSE;
         } catch (Throwable ignored) { }
@@ -2485,6 +2587,26 @@ public final class LauncherHooks {
             return r instanceof Boolean && (Boolean) r;
         } catch (Throwable ignored) { }
         return false;
+    }
+
+    private static void requestRecentsCleanWindow(Context ctx, boolean clearAll) {
+        if (ctx == null) return;
+        try {
+            android.app.ActivityManager am =
+                    (android.app.ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                am.killBackgroundProcesses(clearAll ? "cmrecents:all" : "cmrecents:single");
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    private static void requestRemoveTask(Context ctx, int taskId) {
+        if (ctx == null || taskId < 0) return;
+        try {
+            android.app.ActivityManager am =
+                    (android.app.ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) am.killBackgroundProcesses("cmremove:" + taskId);
+        } catch (Throwable ignored) { }
     }
 
     private static void requestForceStop(Context ctx, String pkg, int userId) {
