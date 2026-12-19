@@ -175,7 +175,8 @@ final class LauncherWidgetContourHooks {
         for (int pixel : pixels) if ((pixel >>> 24) >= 8) filled++;
         if (filled < pixels.length*.5) return null;
         return Bitmap.createBitmap(WidgetContourPixels.mask(pixels, w, h,
-                2f*view.getResources().getDisplayMetrics().density*scale), w, h, Bitmap.Config.ARGB_8888);
+                ContourInnerLight.cardMaskDepth(view.getResources().getDisplayMetrics().density) * scale),
+                w, h, Bitmap.Config.ARGB_8888);
     }
 
     static void onSettingsSnapshotPublished(Map<String, Integer> settings) {
