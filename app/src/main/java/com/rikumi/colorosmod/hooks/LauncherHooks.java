@@ -2641,7 +2641,9 @@ public final class LauncherHooks {
         try {
             Class<?> manager = XposedHelpers.findClass("com.oplus.flexiblewindow.FlexibleWindowManager", cl);
             Object instance = XposedHelpers.callStaticMethod(manager, "getInstance");
-            return ((Number) XposedHelpers.callMethod(instance, "getFlexibleWindowState", taskInfo)).intValue() == 1;
+            int state = ((Number) XposedHelpers.callMethod(instance, "getFlexibleWindowState", taskInfo)).intValue();
+            if (state == 1) return true;
+            if (state == 2) return false;
         } catch (Throwable ignored) { }
         // 兜底: 直接按窗口模式判定(WINDOWING_MODE_FREEFORM=5)
         try {

@@ -53,6 +53,9 @@ final class RecentsHiddenAppsHooks {
                     }
                 }
             });
+            if (sFilterClass != null) {
+                RecentsFilterResolver.rememberFilterClass(loader, sFilterClass);
+            }
             log("HOOK OK recents hidden apps: " + hidden.getDeclaringClass().getName()
                     + "#" + hidden.getName()
                     + (sFilterClass != null ? " (filter=" + sFilterClass + "#" + sFilterMethod + ")" : ""));
