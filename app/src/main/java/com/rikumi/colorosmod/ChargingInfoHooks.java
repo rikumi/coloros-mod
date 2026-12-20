@@ -1,6 +1,7 @@
 package com.rikumi.colorosmod;
 
 import android.content.*;
+import android.hardware.display.DisplayManager;
 import android.os.*;
 import android.view.*;
 import android.widget.LinearLayout;
@@ -14,9 +15,18 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import static com.rikumi.colorosmod.XposedInit.*;
 
-/** Flyme charging-input sampling, attached to ColorOS's native status-bar battery layout. */
+/** Flyme charging-input sampling, attached to ColorOS's native status-bar and AOD battery layouts. */
 public final class ChargingInfoHooks {
     public static final String KEY = "status_bar_charging_info";
+    private static final String AOD_BATTERY_LAYOUT_CLASS =
+            "com.oplus.systemui.aod.aodclock.off.battery.BatteryLayout";
+    private static final long POLL_INTERVAL_SCREEN_ON_MS = 5000L;
+    private static final long POLL_INTERVAL_AOD_MS = 15000L;
+    private static final long STALE_WINDOW_SCREEN_ON_MS = 7000L;
+    private static final long STALE_WINDOW_AOD_MS = 60000L;
+    private static final long BATTERY_EVENT_REFRESH_MIN_GAP_MS = 3000L;
+    private static final long AOD_STYLE_SYNC_DELAY_MS = 300L;
+
     private static ChargingInfoHooks instance;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
@@ -30,14 +40,37 @@ public final class ChargingInfoHooks {
     private int generation;
     private boolean active = true, polling, inFlight, screenOn = true, charging;
     private Context receiverContext;
+    private DisplayManager displayManager;
+    private ClassLoader hostClassLoader;
     private String lastReadStatus;
     private final Runnable tick = this::read;
+    private final Runnable delayedSync = this::updateAll;
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int displayId) {}
+        @Override public void onDisplayRemoved(int displayId) {}
+        @Override public void onDisplayChanged(int displayId) {
+            if (!active) return;
+            updateAll();
+            scheduleStyleSync();
+            maybeRefreshOnWakeOrAod();
+        }
+    };
     private final BroadcastReceiver events = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) screenOn = false;
-            else if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) screenOn = true;
-            else if (Intent.ACTION_BATTERY_CHANGED.equals(intent.getAction())) batteryChanged(intent);
+            String action = intent.getAction();
+            boolean batteryEvent = false;
+            if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                screenOn = false;
+                scheduleStyleSync();
+            } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                screenOn = true;
+                scheduleStyleSync();
+            } else if (Intent.ACTION_BATTERY_CHANGED.equals(action)) {
+                batteryChanged(intent);
+                batteryEvent = true;
+            }
             updateAll();
+            if (batteryEvent) maybeRefreshOnWakeOrAod();
         }
     };
 
@@ -46,6 +79,7 @@ public final class ChargingInfoHooks {
     public static void hook(XC_LoadPackage.LoadPackageParam lp) {
         if (instance != null || Build.VERSION.SDK_INT < 33) return;
         ChargingInfoHooks hooks = new ChargingInfoHooks();
+        hooks.hostClassLoader = lp.classLoader;
         try {
             Class<?> binder = XposedHelpers.findClass(
                     "com.oplus.systemui.statusbar.pipeline.battery.ui.binder.BatteryViewBinder", lp.classLoader);
@@ -87,6 +121,18 @@ public final class ChargingInfoHooks {
                     }
                 });
             }
+            Class<?> aodBatteryLayout = XposedHelpers.findClassIfExists(AOD_BATTERY_LAYOUT_CLASS, lp.classLoader);
+            if (aodBatteryLayout != null) {
+                XC_MethodHook aodHook = new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        if (!hooks.active || p.hasThrowable() || !(p.thisObject instanceof View view)) return;
+                        TextView level = aodLevelText(view);
+                        hooks.observe(view, level);
+                    }
+                };
+                XposedBridge.hookAllConstructors(aodBatteryLayout, aodHook);
+                XposedBridge.hookAllMethods(aodBatteryLayout, "updateBatteryLevel", aodHook);
+            }
             for (String name : new String[]{"com.android.systemui.statusbar.phone.PhoneStatusBarView",
                     "com.android.systemui.statusbar.phone.KeyguardStatusBarView",
                     "com.oplus.systemui.statusbar.phone.OplusPhoneStatusBarView"}) {
@@ -105,7 +151,21 @@ public final class ChargingInfoHooks {
         }
     }
 
+    private static boolean aodBatteryLayout(View view) {
+        return view != null && AOD_BATTERY_LAYOUT_CLASS.equals(view.getClass().getName());
+    }
+
+    private static TextView aodLevelText(View layout) {
+        try {
+            Object value = XposedHelpers.getObjectField(layout, "mBatteryLevelView");
+            return value instanceof TextView text ? text : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static boolean batteryView(View view) {
+        if (aodBatteryLayout(view)) return true;
         String type = view.getClass().getSimpleName();
         String id = resourceName(view);
         return !(view instanceof TextView) && (type.contains("Battery") || id.contains("battery"));
@@ -129,6 +189,76 @@ public final class ChargingInfoHooks {
                     || "system_icon_area".equals(id) || "status_bar_system_icon_area".equals(id)) status = true;
         }
         return status;
+    }
+
+    private static boolean supportedHost(View battery) {
+        return statusBar(battery) || aodBatteryLayout(battery);
+    }
+
+    static boolean isDisplayStateVisible(int displayState) {
+        return displayState == Display.STATE_ON
+                || displayState == Display.STATE_ON_SUSPEND
+                || displayState == Display.STATE_DOZE
+                || displayState == Display.STATE_DOZE_SUSPEND;
+    }
+
+    private boolean isScreenOrAodVisible(View host) {
+        if (screenOn) return true;
+        Display display = host != null ? host.getDisplay() : null;
+        if (display == null && displayManager != null) {
+            display = displayManager.getDisplay(Display.DEFAULT_DISPLAY);
+        }
+        if (display == null && host != null) {
+            DisplayManager dm = host.getContext().getSystemService(DisplayManager.class);
+            if (dm != null) display = dm.getDisplay(Display.DEFAULT_DISPLAY);
+        }
+        if (display != null) {
+            int state = display.getState();
+            if (state != Display.STATE_UNKNOWN) return isDisplayStateVisible(state);
+        }
+        return host != null && isAodInShow(host.getContext());
+    }
+
+    private boolean isAodInShow(Context context) {
+        if (context == null || hostClassLoader == null) return false;
+        try {
+            Class<?> aodData = XposedHelpers.findClassIfExists(
+                    "com.oplus.systemui.aod.aodclock.constant.AodData", hostClassLoader);
+            if (aodData == null) return false;
+            Object data = XposedHelpers.callStaticMethod(aodData, "getInstance", context.getApplicationContext());
+            return data != null && XposedHelpers.getBooleanField(data, "mAodIsInShow");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void requestAodRefresh(Context context) {
+        if (screenOn || context == null || hostClassLoader == null) return;
+        try {
+            Class<?> controller = XposedHelpers.findClassIfExists(
+                    "com.oplus.systemui.aod.display.SmoothTransitionController", hostClassLoader);
+            if (controller == null) return;
+            Object companion = XposedHelpers.getStaticObjectField(controller, "Companion");
+            if (companion == null) return;
+            Object ctrl = XposedHelpers.callMethod(companion, "getInstance", context.getApplicationContext());
+            if (ctrl != null) {
+                XposedHelpers.callMethod(ctrl, "requestScreenStateForSysUiComponent", "ChargingInfo", 100);
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    private void scheduleStyleSync() {
+        if (!active) return;
+        main.removeCallbacks(delayedSync);
+        main.postDelayed(delayedSync, AOD_STYLE_SYNC_DELAY_MS);
+    }
+
+    private void maybeRefreshOnWakeOrAod() {
+        if (!active || !polling || inFlight) return;
+        if (sample == null || SystemClock.elapsedRealtime() - sampledAt >= BATTERY_EVENT_REFRESH_MIN_GAP_MS) {
+            main.removeCallbacks(tick);
+            main.post(tick);
+        }
     }
 
     private void observePercent(TextView percent) {
@@ -165,19 +295,22 @@ public final class ChargingInfoHooks {
         return reference == null ? null : reference.get();
     }
 
-    private record Placement(LinearLayout parent, View anchor) {}
+    private record Placement(LinearLayout parent, View anchor, boolean appendEnd) {}
     private static Placement placement(View battery) {
+        if (aodBatteryLayout(battery) && battery instanceof LinearLayout layout) {
+            return new Placement(layout, layout, true);
+        }
         for (View anchor = battery; anchor != null;
                 anchor = anchor.getParent() instanceof View parent ? parent : null) {
             if (anchor.getParent() instanceof LinearLayout parent
-                    && parent.getOrientation() == LinearLayout.HORIZONTAL) return new Placement(parent, anchor);
+                    && parent.getOrientation() == LinearLayout.HORIZONTAL) return new Placement(parent, anchor, false);
             String type = anchor.getClass().getSimpleName(), id = resourceName(anchor);
             if (type.contains("PhoneStatusBarView") || type.contains("KeyguardStatusBarView")
                     || "status_bar".equals(id) || "keyguard_header".equals(id)) break;
         }
         if (battery instanceof LinearLayout parent && parent.getOrientation() == LinearLayout.HORIZONTAL) {
             for (int i = 0; i < parent.getChildCount(); i++)
-                if (batteryView(parent.getChildAt(i))) return new Placement(parent, parent.getChildAt(i));
+                if (batteryView(parent.getChildAt(i))) return new Placement(parent, parent.getChildAt(i), false);
         }
         return null;
     }
@@ -221,7 +354,8 @@ public final class ChargingInfoHooks {
         List<View> views = new ArrayList<>();
         collect(root, views);
         for (View view : views) {
-            if (view instanceof TextView text && (resourceName(view).contains("battery")
+            if (aodBatteryLayout(view)) observe(view, aodLevelText(view));
+            else if (view instanceof TextView text && (resourceName(view).contains("battery")
                     || view.getClass().getSimpleName().contains("Battery"))) observePercent(text);
             else if (batteryView(view)) observe(view, null);
         }
@@ -273,7 +407,7 @@ public final class ChargingInfoHooks {
         if (ChargingInfo.enabled(mode())) {
             for (State state : currentStates()) {
                 View battery = state.owner.get();
-                if (state.attached && battery != null && statusBar(battery)) {
+                if (state.attached && battery != null && supportedHost(battery)) {
                     context = battery.getContext().getApplicationContext(); break;
                 }
             }
@@ -286,7 +420,13 @@ public final class ChargingInfoHooks {
             receiverContext = context;
             Intent sticky = context.registerReceiver(events, filter, null, main, Context.RECEIVER_NOT_EXPORTED);
             if (sticky != null) batteryChanged(sticky);
+            displayManager = context.getSystemService(DisplayManager.class);
+            if (displayManager != null) displayManager.registerDisplayListener(displayListener, main);
         } else if (context == null && receiverContext != null) {
+            if (displayManager != null) {
+                displayManager.unregisterDisplayListener(displayListener);
+                displayManager = null;
+            }
             receiverContext.unregisterReceiver(events); receiverContext = null; charging = false;
         }
     }
@@ -306,6 +446,14 @@ public final class ChargingInfoHooks {
         main.removeCallbacks(tick);
         if (polling && !inFlight) main.post(tick);
         for (State state : currentStates()) state.render();
+    }
+
+    private long pollIntervalMs() {
+        return screenOn ? POLL_INTERVAL_SCREEN_ON_MS : POLL_INTERVAL_AOD_MS;
+    }
+
+    private long staleWindowMs() {
+        return screenOn ? STALE_WINDOW_SCREEN_ON_MS : STALE_WINDOW_AOD_MS;
     }
 
     private void read() {
@@ -336,12 +484,13 @@ public final class ChargingInfoHooks {
                     }
                     sample = value; protocol = protocolValue; sampledAt = SystemClock.elapsedRealtime(); updateAll();
                 }
-                if (polling) { main.removeCallbacks(tick); main.postDelayed(tick, token == generation ? 5000 : 0); }
+                if (polling) { main.removeCallbacks(tick); main.postDelayed(tick, token == generation ? pollIntervalMs() : 0); }
             });
         });
     }
 
     private static TextView percentView(View battery) {
+        if (aodBatteryLayout(battery)) return aodLevelText(battery);
         for (String name : new String[]{"battery_percentage_view", "battery_text", "battery_percentage"}) {
             int id = battery.getResources().getIdentifier(name, "id", "com.android.systemui");
             if (id != 0 && battery.findViewById(id) instanceof TextView text) return text;
@@ -369,9 +518,9 @@ public final class ChargingInfoHooks {
             int currentMode = mode();
             if (!ChargingInfo.enabled(currentMode)) return false;
             View battery = owner.get();
-            return active && screenOn && reference.get() != null && battery != null
+            return active && battery != null && isScreenOrAodVisible(battery) && reference.get() != null
                     && placement(battery) != null && battery.getAlpha() > 0f
-                    && battery.getWindowVisibility() == View.VISIBLE && statusBar(battery)
+                    && battery.getWindowVisibility() == View.VISIBLE && supportedHost(battery)
                     && ChargingInfo.active(currentMode, attached && battery.isAttachedToWindow(), battery.isShown(), charging, false);
         }
 
@@ -403,10 +552,14 @@ public final class ChargingInfoHooks {
             TextView nativeText = reference.get();
             if (nativeText == null) { nativeText = percentView(battery); reference = new WeakReference<>(nativeText); }
             if (!showing() || nativeText == null) {
-                String gate = !statusBar(battery) ? "outside_status_bar" : !attached ? "detached"
+                String gate = !supportedHost(battery) ? "outside_status_bar" : !attached ? "detached"
                         : nativeText == null ? "waiting_for_percent_view" : placement(battery) == null ? "no_horizontal_parent"
-                        : !screenOn ? "screen_off" : !charging ? "not_charging" : "native_battery_hidden";
-                trace(gate); removeLabel(); return;
+                        : !isScreenOrAodVisible(battery) ? "screen_off" : !charging ? "not_charging" : "native_battery_hidden";
+                trace(gate);
+                boolean hadVisible = label != null && label.getVisibility() == View.VISIBLE;
+                removeLabel();
+                if (hadVisible) requestAodRefresh(battery.getContext());
+                return;
             }
             Placement placement = placement(battery);
             if (placement == null) return;
@@ -419,35 +572,70 @@ public final class ChargingInfoHooks {
                 label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                 label.setPadding(0, 0, 0, 0);
             }
-            // Insert on the battery's physical left in both LTR and RTL layouts.
-            int index = ChargingInfo.labelIndex(parent.indexOfChild(placement.anchor()), parent.indexOfChild(label),
-                    parent.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL);
+            int index;
+            if (placement.appendEnd()) {
+                int count = parent.getChildCount();
+                index = label.getParent() == parent ? count - 1 : count;
+            } else {
+                // Insert on the battery's physical left in both LTR and RTL layouts.
+                index = ChargingInfo.labelIndex(parent.indexOfChild(placement.anchor()), parent.indexOfChild(label),
+                        parent.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL);
+            }
+            boolean changed = false;
             if (label.getParent() != parent || parent.indexOfChild(label) != index) {
                 removeFromParent();
+                int height = placement.appendEnd()
+                        ? LinearLayout.LayoutParams.WRAP_CONTENT : LinearLayout.LayoutParams.MATCH_PARENT;
                 LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT);
+                        LinearLayout.LayoutParams.WRAP_CONTENT, height);
                 params.gravity = Gravity.CENTER_VERTICAL;
-                int gap = Math.round(2f*battery.getResources().getDisplayMetrics().density);
-                params.setMarginStart(gap); params.setMarginEnd(gap);
+                float dp = placement.appendEnd() ? 4f : 2f;
+                int gap = Math.round(dp * battery.getResources().getDisplayMetrics().density);
+                params.setMarginStart(gap);
+                if (!placement.appendEnd()) params.setMarginEnd(gap);
                 parent.addView(label, index, params);
+                changed = true;
             }
-            if (label.getCurrentTextColor() != nativeText.getCurrentTextColor()) label.setTextColor(nativeText.getCurrentTextColor());
-            if (label.getTextSize() != nativeText.getTextSize())
+            if (label.getCurrentTextColor() != nativeText.getCurrentTextColor()) {
+                label.setTextColor(nativeText.getCurrentTextColor());
+                changed = true;
+            }
+            if (label.getTextSize() != nativeText.getTextSize()) {
                 label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, nativeText.getTextSize());
-            if (label.getTypeface() != nativeText.getTypeface()) label.setTypeface(nativeText.getTypeface());
-            if (label.getIncludeFontPadding() != nativeText.getIncludeFontPadding())
+                changed = true;
+            }
+            if (label.getTypeface() != nativeText.getTypeface()) {
+                label.setTypeface(nativeText.getTypeface());
+                changed = true;
+            }
+            if (label.getIncludeFontPadding() != nativeText.getIncludeFontPadding()) {
                 label.setIncludeFontPadding(nativeText.getIncludeFontPadding());
-            if (label.getAlpha() != battery.getAlpha()) label.setAlpha(battery.getAlpha());
-            render();
+                changed = true;
+            }
+            if (label.getAlpha() != battery.getAlpha()) {
+                label.setAlpha(battery.getAlpha());
+                changed = true;
+            }
+            if (render() || (changed && label.getVisibility() == View.VISIBLE)) {
+                requestAodRefresh(battery.getContext());
+            }
         }
 
-        void render() {
-            if (label == null) return;
-            String text = showing() && SystemClock.elapsedRealtime()-sampledAt <= 7000
+        boolean render() {
+            if (label == null) return false;
+            String text = showing() && SystemClock.elapsedRealtime() - sampledAt <= staleWindowMs()
                     ? ChargingInfo.format(sample, protocol, mode()) : "";
-            if (!text.contentEquals(label.getText())) label.setText(text);
+            boolean changed = false;
+            if (!text.contentEquals(label.getText())) {
+                label.setText(text);
+                changed = true;
+            }
             int visibility = text.isEmpty() ? View.GONE : View.VISIBLE;
-            if (label.getVisibility() != visibility) label.setVisibility(visibility);
+            if (label.getVisibility() != visibility) {
+                label.setVisibility(visibility);
+                changed = true;
+            }
+            return changed;
         }
         void removeFromParent() { if (label != null && label.getParent() instanceof ViewGroup parent) parent.removeView(label); }
         void removeLabel() { removeFromParent(); label = null; }
@@ -492,6 +680,7 @@ public final class ChargingInfoHooks {
         for (Map.Entry<TextView, View.OnAttachStateChangeListener> entry : new ArrayList<>(percentListeners.entrySet()))
             entry.getKey().removeOnAttachStateChangeListener(entry.getValue());
         percentListeners.clear();
+        if (displayManager != null) { displayManager.unregisterDisplayListener(displayListener); displayManager = null; }
         if (receiverContext != null) { receiverContext.unregisterReceiver(events); receiverContext = null; }
         worker.shutdownNow(); sample = null; protocol = "";
     }
