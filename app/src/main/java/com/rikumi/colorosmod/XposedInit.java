@@ -271,6 +271,35 @@ public class XposedInit extends XposedModule {
         sRootEnvHiddenSnapshot = new Object[]{settings, result};
         return result;
     }
+    private static volatile Object[] sFontMountPackagesSnapshot =
+            new Object[]{null, java.util.Collections.emptySet()};
+
+    @SuppressWarnings("unchecked")
+    public static java.util.Set<String> getFontMountPackages() {
+        java.util.Map<String, Integer> settings = sSnapshot;
+        Object[] cached = sFontMountPackagesSnapshot;
+        if (cached[0] == settings) return (java.util.Set<String>) cached[1];
+        java.util.Set<String> packages = new java.util.HashSet<>();
+        if (Integer.valueOf(1).equals(settings.get(SystemFontMounts.ENABLED))) {
+            if (!settings.containsKey(SystemFontMounts.PACKAGES_CONFIGURED)) {
+                packages.add("com.android.chrome");
+                packages.add("com.google.android.webview");
+                packages.add("com.android.webview");
+            } else {
+                for (java.util.Map.Entry<String, Integer> entry : settings.entrySet()) {
+                    String key = entry.getKey();
+                    if (key.startsWith(SystemFontMounts.PACKAGE_PREFIX)
+                            && Integer.valueOf(1).equals(entry.getValue())) {
+                        String pkg = key.substring(SystemFontMounts.PACKAGE_PREFIX.length());
+                        if (!pkg.isEmpty()) packages.add(pkg);
+                    }
+                }
+            }
+        }
+        java.util.Set<String> result = java.util.Collections.unmodifiableSet(packages);
+        sFontMountPackagesSnapshot = new Object[]{settings, result};
+        return result;
+    }
     public static java.util.Set<String> navigationApplications() {
         java.util.Map<String, Integer> snapshot = sSnapshot;
         if (!snapshot.containsKey(AppNavigationSettings.CONFIGURED)) {
@@ -1591,6 +1620,7 @@ public class XposedInit extends XposedModule {
             com.rikumi.colorosmod.hooks.PlayStoreUpdateHooks.hook(lpparam);
             com.rikumi.colorosmod.hooks.WifiBssidHooks.hook(lpparam);
             com.rikumi.colorosmod.hooks.SystemFontHooks.hook(lpparam);
+            com.rikumi.colorosmod.hooks.FontMountProcessHooks.hook(lpparam.classLoader);
             // system_server: 承载"贴边最小化"的真正提交逻辑(com.android.server.wm.FlexibleTaskController)
             SystemServerHooks.hookFloatWindowEdgeHangSystemServer(lpparam);
             com.rikumi.colorosmod.hooks.FloatWindowGameAutoDockHooks.hook(lpparam.classLoader);

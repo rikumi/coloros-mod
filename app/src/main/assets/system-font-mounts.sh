@@ -241,24 +241,24 @@ if [ "${1:-}" = worker ]; then
     exit 0
 fi
 
+stop_legacy_watch() {
+    for proc_dir in /proc/[0-9]*; do
+        watch_pid=${proc_dir##*/}
+        [ "$watch_pid" != "$$" ] || continue
+        cmd=$(tr '\000' ' ' < "$proc_dir/cmdline" 2>/dev/null || true)
+        case "$cmd" in
+            *"$SELF"*" watch"*|*"/coloros-mod-fonts/backend.sh"*" watch"*)
+                kill "$watch_pid" 2>/dev/null || true
+                ;;
+        esac
+    done
+    rm -f "$BASE/watch.lock"
+}
+
 [ "$(id -u)" = 0 ] || fail 'root is required'
 if [ "${1:-}" = watch ]; then
-    # One detached watcher per boot. It only starts a transaction for a newly created
-    # selected namespace; ordinary apps are never periodically remounted.
-    exec 7>"$BASE/watch.lock"
-    flock -n 7 7>&7 || exit 0
-    while [ -s "$BASE/requested" ]; do
-        desired=$(cat "$BASE/requested")
-        for process_id in $(selected_pids); do
-            [ -r "/proc/$process_id/root/system/etc/fonts.xml" ] || continue
-            actual=$(sed -n 's/.*<!-- coloros-mod-fonts:\([0-9a-f]*\) -->.*/\1/p' "/proc/$process_id/root/system/etc/fonts.xml" 2>/dev/null || true)
-            if [ "$actual" != "$desired" ]; then
-                /system/bin/sh "$SELF" resume >"$BASE/last-watch.log" 2>&1 || cp "$BASE/last-watch.log" "$BASE/last-failure.log"
-                break
-            fi
-        done
-        sleep 2
-    done
+    # Retired 2-second polling loop; namespace updates are now event-driven via system_server.
+    stop_legacy_watch
     exit 0
 fi
 
@@ -383,8 +383,7 @@ if [ "$mode" != restore ]; then
     cp "$BASE/packages" "$BASE/applied-packages.tmp"
     mv "$BASE/applied-packages.tmp" "$BASE/applied-packages"
     touch "$BASE/scoped-policy"
-    # Close the transaction lock before detaching; the watcher acquires its own lock.
-    ( /system/bin/sh "$SELF" watch 9>&- 7>&- >/dev/null 2>&1 </dev/null & )
 fi
+stop_legacy_watch
 trace "transaction complete"
 echo "coloros-mod fonts: applied ${version:-stock} to$seen"

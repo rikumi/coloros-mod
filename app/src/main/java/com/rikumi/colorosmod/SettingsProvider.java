@@ -82,6 +82,15 @@ public class SettingsProvider extends ContentProvider {
                 if (pkg instanceof String) out.put(RootEnvironmentApps.PREFIX + pkg, 1);
             }
         }
+        if (sp.getBoolean(SystemFontMounts.ENABLED, false)) {
+            Object fontPackages = all.get(SystemFontMounts.PACKAGES);
+            if (fontPackages instanceof java.util.Set<?>) {
+                out.put(SystemFontMounts.PACKAGES_CONFIGURED, 1);
+                for (Object pkg : (java.util.Set<?>) fontPackages) {
+                    if (pkg instanceof String) out.put(SystemFontMounts.PACKAGE_PREFIX + pkg, 1);
+                }
+            }
+        }
         return out;
     }
 
@@ -191,6 +200,21 @@ public class SettingsProvider extends ContentProvider {
                 } finally { android.os.Binder.restoreCallingIdentity(identity); }
             }
             return result;
+        }
+        if (SystemFontMounts.METHOD_ENSURE.equals(method)) {
+            Context context = getContext();
+            if (context == null) return null;
+            int uid = android.os.Binder.getCallingUid();
+            if (uid != android.os.Process.SYSTEM_UID && uid != android.os.Process.myUid()) {
+                throw new SecurityException("Only system_server may trigger font mount ensure");
+            }
+            long identity = android.os.Binder.clearCallingIdentity();
+            try {
+                SystemFontMounts.INSTANCE.scheduleEnsure(context.getApplicationContext());
+            } finally {
+                android.os.Binder.restoreCallingIdentity(identity);
+            }
+            return new android.os.Bundle();
         }
         if (!FolderGridSettings.NATIVE_GRID.equals(method))
             return super.call(method, arg, extras);

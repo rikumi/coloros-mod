@@ -63,24 +63,16 @@ in_namespace() {{ echo "$1:$4" >> "$BASE/operations"; {'[ "$1" != 11 ] || [ "$4"
    assert r.returncode==0 and operations==['10:'+new,'11:'+new,'1:','20:'],(operations,r.stderr)
 print('PASS: exact transaction mounts selected namespaces only, cleans legacy init/unselected mounts, skips unrelated stock namespaces, restores owned mounts and rolls back original per-namespace versions')
 
-watch=source[source.index('if [ "${1:-}" = watch ]; then'):source.index('mkdir -p "$BASE"',source.index('if [ "${1:-}" = watch ]; then'))]
-for present,matching in [(True,True),(True,False),(False,False)]:
- with tempfile.TemporaryDirectory() as t:
-  p=Path(t);(p/'requested').write_text(new)
-  xml=p/'proc/42/root/system/etc/fonts.xml';xml.parent.mkdir(parents=True)
-  xml.write_text('<!-- coloros-mod-fonts:'+ (new if matching else old) +' -->')
-  backend=p/'backend.sh';backend.write_text('echo resume >> "$BASE/watch-calls"\n')
-  setup=f"""BASE={p}
-export BASE
-SELF={backend}
-flock() {{ return 0; }}
-selected_pids() {{ {'echo 42' if present else 'true'}; }}
-sleep() {{ rm -f "$BASE/requested"; }}
-"""
-  r=subprocess.run(['sh','-eu','-s','--','watch'],input=setup+watch.replace('/proc/',str(p/'proc')+'/').replace('/system/bin/sh','/bin/sh'),text=True,capture_output=True,timeout=5)
-  assert r.returncode==0,r.stderr
-  assert (p/'watch-calls').exists() == (present and not matching)
-print('PASS: watcher leaves matching/absent targets idle, resumes for a newly unmounted target, and exits when disabled')
+assert 'sleep 2' not in source, 'polling watch loop should be removed'
+watch=source[source.index('stop_legacy_watch()'):source.index('mkdir -p "$BASE"',source.index('if [ "${1:-}" = watch ]; then'))]
+with tempfile.TemporaryDirectory() as t:
+ p=Path(t);(p/'requested').write_text(new);(p/'watch.lock').touch()
+ backend=p/'backend.sh';backend.write_text('echo resume >> "$BASE/watch-calls"\n')
+ setup=f'BASE={p}\nexport BASE\nSELF={backend}\nid() {{ echo 0; }}\n'
+ r=subprocess.run(['sh','-eu','-s','--','watch'],input=setup+watch.replace('/proc/',str(p/'proc')+'/'),text=True,capture_output=True,timeout=5)
+ assert r.returncode==0,r.stderr
+ assert not (p/'watch-calls').exists() and not (p/'watch.lock').exists()
+print('PASS: retired watch subcommand cleans up legacy watch.lock and exits immediately without polling')
 
 policy=source[source.index('cleanup_all=0'):source.index('cleanup_pids()')]
 for scoped,mode,before,after,expected in [

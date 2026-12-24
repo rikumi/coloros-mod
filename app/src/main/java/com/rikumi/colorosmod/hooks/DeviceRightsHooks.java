@@ -4,10 +4,15 @@ import static com.rikumi.colorosmod.XposedInit.log;
 import static com.rikumi.colorosmod.XposedInit.readBool;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.database.MatrixCursor;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
@@ -17,8 +22,11 @@ import android.os.Process;
 import android.os.SystemClock;
 import android.view.Surface;
 import android.view.SurfaceControl;
+import com.rikumi.colorosmod.XposedInit;
 import com.rikumi.colorosmod.xposed.XposedBridge;
+import com.rikumi.colorosmod.xposed.XposedHelpers;
 import io.github.libxposed.api.XposedInterface;
+import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -30,6 +38,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
@@ -683,6 +692,11 @@ public final class DeviceRightsHooks {
         private static final String ACTION_USB_STATE = "android.hardware.usb.action.USB_STATE";
         private static final String EXTRA_ADB = "adb";
         private static final String SETTINGS_PROVIDER = "com.android.providers.settings.SettingsProvider";
+        private static final String ADBD_SOCKET_NAME = "adbd";
+        private static final String ADBD_SOCKET_PATH = "/dev/socket/adbd";
+        private static final String ADBD_PRIV_SOCKET_NAME = ".adbd_priv/adbd";
+        private static final String ADBD_PRIV_SOCKET_PATH = "/dev/socket/.adbd_priv/adbd";
+        private static final ConcurrentHashMap<Integer, Boolean> sThirdPartyAppIdCache = new ConcurrentHashMap<>();
 
         private static final ThreadLocal<int[]> sMaskDepth = ThreadLocal.withInitial(() -> new int[1]);
         private static final ThreadLocal<Boolean> sNotifyFromThirdParty = new ThreadLocal<>();
@@ -701,6 +715,7 @@ public final class DeviceRightsHooks {
         }
 
         static void install(ClassLoader loader) {
+            installAdbSocketRedirect();
             installUsbBroadcastPlane(loader);
 
             final AtomicBoolean providerInstalled = new AtomicBoolean(false);
@@ -729,13 +744,92 @@ public final class DeviceRightsHooks {
             }
         }
 
+        private static void installAdbSocketRedirect() {
+            try {
+                XposedInterface.Hooker redirectHook = chain -> {
+                    Object arg0 = chain.getArg(0);
+                    if (arg0 instanceof LocalSocketAddress) {
+                        LocalSocketAddress addr = (LocalSocketAddress) arg0;
+                        if (addr.getNamespace() == LocalSocketAddress.Namespace.RESERVED
+                                && ADBD_SOCKET_NAME.equals(addr.getName())
+                                && !new File(ADBD_SOCKET_PATH).exists()
+                                && new File(ADBD_PRIV_SOCKET_PATH).exists()) {
+                            Object[] args = chain.getArgs().toArray(new Object[0]);
+                            args[0] = new LocalSocketAddress(
+                                    ADBD_PRIV_SOCKET_NAME, LocalSocketAddress.Namespace.RESERVED);
+                            return chain.proceed(args);
+                        }
+                    }
+                    return chain.proceed();
+                };
+                int hooked = hookAllByName(LocalSocket.class, "connect", redirectHook);
+                if (hooked > 0) {
+                    log("HOOK OK UsbHide LocalSocket.connect adbd redirect (" + hooked + ")");
+                }
+            } catch (Throwable t) {
+                log("HOOK FAIL UsbHide LocalSocket.connect redirect: " + t);
+            }
+        }
+
         private static boolean isThirdParty(int uid) {
-            return (uid % PER_USER_RANGE) >= FIRST_APPLICATION_UID;
+            int appId = uid % PER_USER_RANGE;
+            if (appId < FIRST_APPLICATION_UID) return false;
+            Boolean cached = sThirdPartyAppIdCache.get(appId);
+            if (cached != null) return cached;
+            Boolean resolved = resolveThirdPartyUid(uid);
+            if (resolved != null) {
+                if (sThirdPartyAppIdCache.size() > 512) sThirdPartyAppIdCache.clear();
+                sThirdPartyAppIdCache.put(appId, resolved);
+                return resolved;
+            }
+            return true;
+        }
+
+        private static Boolean resolveThirdPartyUid(int uid) {
+            long identity = Binder.clearCallingIdentity();
+            try {
+                Context ctx = getSystemContext();
+                if (ctx == null) return null;
+                PackageManager pm = ctx.getPackageManager();
+                if (pm == null) return null;
+                String[] pkgs = pm.getPackagesForUid(uid);
+                if (pkgs == null || pkgs.length == 0) return null;
+                for (String pkg : pkgs) {
+                    if (XposedInit.MODULE_PACKAGE.equals(pkg)) return false;
+                    try {
+                        ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                        if ((ai.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0) {
+                            return false;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                return true;
+            } catch (Throwable ignored) {
+                return null;
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+        }
+
+        private static Context getSystemContext() {
+            try {
+                Class<?> at = Class.forName("android.app.ActivityThread");
+                Object app = XposedHelpers.callStaticMethod(at, "currentApplication");
+                if (app instanceof Context) return (Context) app;
+                Object thread = XposedHelpers.callStaticMethod(at, "currentActivityThread");
+                if (thread != null) {
+                    Object sysCtx = XposedHelpers.callMethod(thread, "getSystemContext");
+                    if (sysCtx instanceof Context) return (Context) sysCtx;
+                }
+            } catch (Throwable ignored) {
+            }
+            return null;
         }
 
         private static boolean shouldMaskCaller() {
             int callingUid = Binder.getCallingUid();
-            return isThirdParty(callingUid) && callingUid != Process.myUid();
+            return callingUid != Process.myUid() && isThirdParty(callingUid);
         }
 
         private static boolean isSettingsProvider(Object provider, Object providerInfo) {

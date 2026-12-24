@@ -22,6 +22,9 @@ internal object SystemFontMounts {
     private const val CONFIGURED = "font_mount_configured"
     private const val REQUESTED = "font_mount_requested"
     const val PACKAGES = "system_font_mount_packages"
+    const val PACKAGE_PREFIX = "font_mount_pkg:"
+    const val PACKAGES_CONFIGURED = "font_mount_packages_configured"
+    const val METHOD_ENSURE = "ensure_font_mounts"
     fun defaultApplications(context: Context): Set<String> = setOf("com.android.chrome",
         android.webkit.WebView.getCurrentWebViewPackage()?.packageName ?: "com.android.webview")
     fun applications(context: Context): Set<String> =
@@ -71,6 +74,17 @@ internal object SystemFontMounts {
     fun scheduleRestore(context: Context) {
         val app = context.applicationContext
         schedule { resume(app, waitForCompletion = true) }
+    }
+
+    /** Event-driven trigger from system_server when a selected WebView/browser process spawns. */
+    fun scheduleEnsure(context: Context) {
+        val app = context.applicationContext
+        schedule {
+            val prefs = app.settingsPrefs()
+            if (!prefs.getBoolean(ENABLED, false)) return@schedule
+            if (!prefs.getBoolean(CONFIGURED, false) && !prefs.getBoolean(REQUESTED, false)) return@schedule
+            resume(app, waitForCompletion = true)
+        }
     }
 
     private fun schedule(operation: () -> Unit) {
