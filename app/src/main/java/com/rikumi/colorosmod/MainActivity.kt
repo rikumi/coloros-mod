@@ -509,6 +509,7 @@ private val PURIFICATION: List<SettingsItem> = listOf(
     SwitchItem(MonetBlack.KEY, R.string.ui_system_monet_oled_black, rootBacked = true, masterManaged = false),
     SwitchItem("system_apps_follow_system_dpi", R.string.fix_system_app_dpi, developerConfirmedSubtitle = R.string.fix_system_app_dpi_subtitle),
     SwitchItem(com.rikumi.colorosmod.hooks.GmsAutofillImeHooks.KEY, R.string.ui_block_gms_autofill_ime),
+    SwitchItem(com.rikumi.colorosmod.hooks.GmailPushFixHooks.KEY, R.string.ui_fix_gmail_push),
     GroupTitleItem(R.string.store_group),
     SwitchItem("store_block_splash", R.string.store_block_splash),
     SwitchItem("store_hide_featured", R.string.store_hide_featured),

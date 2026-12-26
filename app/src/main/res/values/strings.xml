@@ -5,4 +5,5 @@
     <string name="ui_system_settings_group">系统设置</string>
     <string name="ui_settings_disabled_module_spacing">修复设置已停用模块上下间距</string>
     <string name="ui_block_gms_autofill_ime">阻止 Google 自动填充作为输入法出现</string>
+    <string name="ui_fix_gmail_push">修复 Gmail 通知推送问题</string>
 </resources>
