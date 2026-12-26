@@ -17,19 +17,31 @@ final class FolderGridCenteringHooks {
     private static boolean active = true;
     private static final WeakHashMap<View, ViewTreeObserver.OnPreDrawListener> pending = new WeakHashMap<>();
     static void hook(XC_LoadPackage.LoadPackageParam lp) {
-        XposedHelpers.findAndHookMethod("com.android.launcher3.folder.OplusFolder", lp.classLoader,
-                "centerAboutIcon", new XC_MethodHook() {
-                    @Override protected void afterHookedMethod(MethodHookParam p) {
-                        if (!active || p.hasThrowable() || (!readBoolCached(ROWS_ENABLED, false)
-                                && !readBoolCached(COLUMNS_ENABLED, false))) return;
-                        try {
-                            View folder = (View) p.thisObject;
-                            center(folder);
-                            afterNativeLayout(folder);
-                        }
-                        catch (Throwable error) { log("folder grid centering failed: " + error); }
-                    }
-                });
+        Class<?> folderClass = XposedHelpers.findClass("com.android.launcher3.folder.OplusFolder", lp.classLoader);
+        XC_MethodHook hook = new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (!active || p.hasThrowable() || (!readBoolCached(ROWS_ENABLED, false)
+                        && !readBoolCached(COLUMNS_ENABLED, false))) return;
+                try {
+                    View folder = (View) p.thisObject;
+                    center(folder);
+                    afterNativeLayout(folder);
+                }
+                catch (Throwable error) { log("folder grid centering failed: " + error); }
+            }
+        };
+        boolean hooked = false;
+        for (java.lang.reflect.Method method : folderClass.getDeclaredMethods()) {
+            String name = method.getName();
+            if (method.getParameterCount() == 0
+                    && ("centerAboutIcon".equals(name) || name.startsWith("centerAboutIcon$"))) {
+                XposedBridge.hookMethod(method, hook);
+                hooked = true;
+            }
+        }
+        if (!hooked) {
+            XposedHelpers.findAndHookMethod(folderClass, "centerAboutIcon", hook);
+        }
     }
 
     private static boolean center(View folder) {

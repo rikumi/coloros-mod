@@ -746,10 +746,7 @@ public final class SystemServerHooks {
                     });
 
             // 4) 吸附入口: 套用白条样式, 并吸附后强制位置/不透明(去掉可能的残留位移与淡出)。
-            XposedHelpers.findAndHookMethod(fhvCls, "switchToFullMode",
-                    fhiCls, boolean.class,
-                    XposedHelpers.findClass("android.view.SurfaceControl$Transaction", lpparam.classLoader),
-                    XposedHelpers.findClass("java.util.function.Consumer", lpparam.classLoader),
+            if (XposedBridge.hookAllMethods(fhvCls, "switchToFullMode",
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
@@ -778,7 +775,9 @@ public final class SystemServerHooks {
                             } catch (Throwable ignored) {
                             }
                         }
-                    });
+                    }).isEmpty()) {
+                log("HOOK FAIL FloatHandleView#switchToFullMode not found");
+            }
 
             // 5) 兜底: 即使图标列表被重新显示, 也把每个图标 ImageView 隐藏掉。
             final Class<?> adapterCls = XposedHelpers.findClass(

@@ -75,7 +75,8 @@ final class NotificationBadgeGeometryHooks {
                         ((Canvas) p.args[0]).restoreToCount(save);
                 }
             });
-            XposedHelpers.findAndHookMethod(BADGE, lp.classLoader, "reloadDimens$4", new XC_MethodHook() {
+            Class<?> badgeClass = XposedHelpers.findClass(BADGE, lp.classLoader);
+            XC_MethodHook reloadHook = new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     View view = (View) p.thisObject;
                     State old = states.get(view);
@@ -84,7 +85,17 @@ final class NotificationBadgeGeometryHooks {
                     update(view, MissingNotificationCountHooks.hybridBadge(view));
                     view.requestLayout(); view.invalidate();
                 }
-            });
+            };
+            boolean hookedReload = false;
+            for (java.lang.reflect.Method method : badgeClass.getDeclaredMethods()) {
+                String name = method.getName();
+                if (method.getParameterCount() == 0
+                        && ("reloadDimens".equals(name) || name.startsWith("reloadDimens$"))) {
+                    com.rikumi.colorosmod.xposed.XposedBridge.hookMethod(method, reloadHook);
+                    hookedReload = true;
+                }
+            }
+            if (!hookedReload) log("notification badge reloadDimens method not found");
         } catch (Throwable error) { log("notification badge geometry hook failed: " + error); }
     }
 

@@ -73,27 +73,25 @@ public final class QsHooks {
             log("HOOK FAIL OplusQSFakeStatusController fraction listener :: " + Log.getStackTraceString(t));
 
         }
-        // 经典控制中心: 设置按钮/页脚日期 (仅 collapsed 时 updateResources$15 重置 padding 为 0 后再叠加 footerPx)
+        // 经典控制中心: 设置按钮/页脚日期 (仅 collapsed 时 updateResources 重置 padding 为 0 后再叠加 footerPx)
         try {
+            Class<?> footerClass = XposedHelpers.findClass("com.oplus.systemui.qs.OplusQSFooterImpl", lpparam.classLoader);
+            XC_MethodHook footerPaddingHook = new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    // 运行时动态门控: 关闭则不叠加页脚顶部间距。
+                    if (!readBool(KEY_QS_TOPMARGIN_ENABLED, false)) return;
+                    addFooterTopPadding(param.thisObject, footerPx);
+                }
+            };
             boolean ok = false;
-            for (String m : new String[]{"updateResources$15", "updateResources$16", "updateResources"}) {
-                if (ok) break;
-                try {
-                    XposedHelpers.findAndHookMethod(
-                            "com.oplus.systemui.qs.OplusQSFooterImpl",
-                            lpparam.classLoader, m,
-                            new XC_MethodHook() {
-                                @Override
-                                protected void afterHookedMethod(MethodHookParam param) {
-                                    // 运行时动态门控: 关闭则不叠加页脚顶部间距。
-                                    if (!readBool(KEY_QS_TOPMARGIN_ENABLED, false)) return;
-                                    addFooterTopPadding(param.thisObject, footerPx);
-                                }
-                            });
+            for (java.lang.reflect.Method method : footerClass.getDeclaredMethods()) {
+                String name = method.getName();
+                if (method.getParameterCount() == 0
+                        && ("updateResources".equals(name) || name.startsWith("updateResources$"))) {
+                    XposedBridge.hookMethod(method, footerPaddingHook);
                     ok = true;
-                    log("HOOK OK com.oplus.systemui.qs.OplusQSFooterImpl#" + m);
-                } catch (Throwable t) {
-                    // 尝试下一个候选方法名
+                    log("HOOK OK com.oplus.systemui.qs.OplusQSFooterImpl#" + name);
                 }
             }
             if (!ok) log("HOOK FAIL OplusQSFooterImpl (no updateResources method matched)");
@@ -703,33 +701,36 @@ public final class QsHooks {
                     "com.oplus.systemui.qs.base.seek.OplusQsBaseToggleSliderLayout", lpparam.classLoader);
             Class<?> seekBarClass = XposedHelpers.findClass(
                     "com.oplus.systemui.qs.base.seek.OplusQsVerticalSeekBar", lpparam.classLoader);
-            XposedHelpers.findAndHookMethod(baseSliderClass, "updateRadius", seekBarClass, float.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            try {
-                                if (!Boolean.TRUE.equals(replayingRadius.get()))
-                                    radiusSliders.put(param.thisObject, new Object[]{"updateRadius", param.args[1],
-                                            new java.lang.ref.WeakReference<>(param.args[0])});
-                                if (param.thisObject instanceof View view) watchRadiusSize(view);
-                                if (param.args[0] instanceof View slider) watchRadiusSize(slider);
-                                Float px = resolveQsCornerRadiusPx(param.thisObject);
-                                if (px != null) param.args[1] = px;
-                                else if (param.thisObject instanceof View view)
-                                    param.args[1] = MergedCardRatioHooks.scaleRadius(view, (Float) param.args[1]);
-                            } catch (Throwable t) {
-                                log("qs_radius slider fail: " + t);
+            if (XposedHelpers.findMethodExactIfExists(baseSliderClass, "updateRadius",
+                    seekBarClass, float.class) != null) {
+                XposedHelpers.findAndHookMethod(baseSliderClass, "updateRadius", seekBarClass, float.class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                try {
+                                    if (!Boolean.TRUE.equals(replayingRadius.get()))
+                                        radiusSliders.put(param.thisObject, new Object[]{"updateRadius", param.args[1],
+                                                new java.lang.ref.WeakReference<>(param.args[0])});
+                                    if (param.thisObject instanceof View view) watchRadiusSize(view);
+                                    if (param.args[0] instanceof View slider) watchRadiusSize(slider);
+                                    Float px = resolveQsCornerRadiusPx(param.thisObject);
+                                    if (px != null) param.args[1] = px;
+                                    else if (param.thisObject instanceof View view)
+                                        param.args[1] = MergedCardRatioHooks.scaleRadius(view, (Float) param.args[1]);
+                                } catch (Throwable t) {
+                                    log("qs_radius slider fail: " + t);
+                                }
                             }
-                        }
-                        @Override protected void afterHookedMethod(MethodHookParam param) {
-                            if (param.hasThrowable() || android.os.Build.VERSION.SDK_INT < 36
-                                    || qsCornerRadiusPercent() == null) return;
-                            try {
-                                applyNaturalSliderRoundParams((View) param.thisObject, param.args[0], (Float) param.args[1]);
-                            } catch (Throwable t) { log("qs_radius natural curve update failed: " + t); }
-                        }
-                    });
-            log("HOOK OK OplusQsBaseToggleSliderLayout#updateRadius");
+                            @Override protected void afterHookedMethod(MethodHookParam param) {
+                                if (param.hasThrowable() || android.os.Build.VERSION.SDK_INT < 36
+                                        || qsCornerRadiusPercent() == null) return;
+                                try {
+                                    applyNaturalSliderRoundParams((View) param.thisObject, param.args[0], (Float) param.args[1]);
+                                } catch (Throwable t) { log("qs_radius natural curve update failed: " + t); }
+                            }
+                        });
+                log("HOOK OK OplusQsBaseToggleSliderLayout#updateRadius");
+            }
         } catch (Throwable t) {
             log("HOOK FAIL OplusQsBaseToggleSliderLayout#updateRadius :: " + Log.getStackTraceString(t));
         }
@@ -1066,10 +1067,17 @@ public final class QsHooks {
     public static void hookQsPanelSwitchNoCut(final XC_LoadPackage.LoadPackageParam lpparam) {
         final String cls = "com.oplus.systemui.separate.OplusPanelViewPagerController";
         try {
-            XposedHelpers.findAndHookMethod(cls, lpparam.classLoader,
+            Class<?> pagerClass = XposedHelpers.findClass(cls, lpparam.classLoader);
+            if (XposedHelpers.findMethodExactIfExists(pagerClass,
                     "access$setAlphaAndTranslationXForScrollX",
-                    "com.oplus.systemui.separate.OplusPanelViewPagerController",
-                    android.view.View.class, android.view.View.class, float.class, boolean.class,
+                    pagerClass, android.view.View.class, android.view.View.class,
+                    float.class, boolean.class) == null) {
+                return;
+            }
+            XposedHelpers.findAndHookMethod(pagerClass,
+                    "access$setAlphaAndTranslationXForScrollX",
+                    pagerClass, android.view.View.class, android.view.View.class,
+                    float.class, boolean.class,
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {

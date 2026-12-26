@@ -1178,6 +1178,7 @@ public final class MergedCardRatioHooks {
     }
 
     private static void collectMediaHosts(View view) {
+        if (mediaClass == null) return;
         if (mediaClass.isInstance(view)) { mediaHosts.put(view, true); ensureLayoutListener(view); return; }
         if (view instanceof ViewGroup group) for (int i = 0; i < group.getChildCount(); i++) collectMediaHosts(group.getChildAt(i));
     }

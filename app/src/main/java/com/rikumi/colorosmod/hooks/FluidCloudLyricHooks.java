@@ -117,27 +117,126 @@ public final class FluidCloudLyricHooks {
         XposedHelpers.callMethod(sOccupancyController, "notifyRect", sOccupancyLocation);
     }
 
-    private static void hookPluginTimeout(ClassLoader loader) {
+    private static final Set<Class<?>> sPluginCallbackClasses = new HashSet<>();
+
+    private static void hookPluginTimeout(View capsule) {
+        ClassLoader loader = capsule.getClass().getClassLoader();
         if (sPluginLoaders.contains(loader)) return;
-        // q.y registers an a5.f(this,1) hideService callback through j6.w.g(key,...).
+        boolean hooked = false;
+        // Dynamic discovery via CapsuleContainer -> ViewModel -> Timer(String, long, int, Function1).
         try {
-            XposedHelpers.findAndHookMethod("j6.w", loader, "g", String.class, long.class,
-                    int.class, kotlin.jvm.functions.Function1.class, new XC_MethodHook() {
-                        @Override protected void beforeHookedMethod(MethodHookParam param) {
-                            if (showingCloudLyrics() && isMusicCapsuleKey((String) param.args[0])) {
-                                param.setResult(null);
+            Class<?> fn1 = XposedHelpers.findClass("kotlin.jvm.functions.Function1", loader);
+            if (capsule.getParent() instanceof View container) {
+                for (java.lang.reflect.Field f : container.getClass().getDeclaredFields()) {
+                    f.setAccessible(true);
+                    Object vm = f.get(container);
+                    if (vm == null || vm instanceof View || vm.getClass().getName().startsWith("java.")
+                            || vm.getClass().getName().startsWith("android.")) continue;
+                    for (java.lang.reflect.Field vf : vm.getClass().getDeclaredFields()) {
+                        vf.setAccessible(true);
+                        Object timer = vf.get(vm);
+                        if (timer == null) continue;
+                        for (java.lang.reflect.Method m : timer.getClass().getDeclaredMethods()) {
+                            Class<?>[] pt = m.getParameterTypes();
+                            if (pt.length == 4 && pt[0] == String.class && pt[1] == long.class
+                                    && pt[2] == int.class && pt[3] == fn1) {
+                                com.rikumi.colorosmod.xposed.XposedBridge.hookMethod(m, new XC_MethodHook() {
+                                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                                        if (param.args[3] != null && sPluginCallbackClasses.add(param.args[3].getClass())) {
+                                            com.rikumi.colorosmod.xposed.XposedBridge.hookAllMethods(
+                                                    param.args[3].getClass(), "invoke", new XC_MethodHook() {
+                                                        @Override protected void beforeHookedMethod(MethodHookParam cb) {
+                                                            if (cb.args.length > 0 && cb.args[0] instanceof String key
+                                                                    && showingCloudLyrics() && isMusicCapsuleKey(key)) {
+                                                                cb.setResult(null);
+                                                            }
+                                                        }
+                                                    });
+                                        }
+                                        if (showingCloudLyrics() && isMusicCapsuleKey((String) param.args[0])) {
+                                            param.setResult(null);
+                                        }
+                                    }
+                                });
+                                hooked = true;
                             }
                         }
-                    });
-        } catch (Throwable t) {
-            log("fluid_cloud_lyric timer registration hook failed: " + t);
-        }
-        XposedHelpers.findAndHookMethod("a5.f", loader, "invoke", String.class, new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) {
-                if (showingCloudLyrics() && isMusicCapsuleKey((String) param.args[0])) param.setResult(null);
+                    }
+                }
             }
-        });
+        } catch (Throwable t) {
+            log("fluid_cloud_lyric dynamic timer discovery failed: " + t);
+        }
+        if (!hooked) {
+            // Legacy ColorOS 16/17.0.1 fallback: q.y registers a5.f(this,1) via j6.w.g(key,...).
+            try {
+                XposedHelpers.findAndHookMethod("j6.w", loader, "g", String.class, long.class,
+                        int.class, kotlin.jvm.functions.Function1.class, new XC_MethodHook() {
+                            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                                if (showingCloudLyrics() && isMusicCapsuleKey((String) param.args[0])) {
+                                    param.setResult(null);
+                                }
+                            }
+                        });
+            } catch (Throwable t) {
+                log("fluid_cloud_lyric timer registration hook failed: " + t);
+            }
+            try {
+                XposedHelpers.findAndHookMethod("a5.f", loader, "invoke", String.class, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        if (showingCloudLyrics() && isMusicCapsuleKey((String) param.args[0])) param.setResult(null);
+                    }
+                });
+            } catch (Throwable t) {
+                log("fluid_cloud_lyric timer callback hook failed: " + t);
+            }
+        }
         sPluginLoaders.add(loader);
+    }
+
+    static View currentCapsuleIn(View container) {
+        if (container == null) return null;
+        try {
+            if (XposedHelpers.findMethodExactIfExists(container.getClass(), "g") != null) {
+                Object res = XposedHelpers.callMethod(container, "g");
+                if (res instanceof View v) return v;
+            }
+        } catch (Throwable ignored) { }
+        try {
+            String key = null;
+            if (XposedHelpers.findMethodExactIfExists(container.getClass(), "getShowingKeyList") != null) {
+                Object list = XposedHelpers.callMethod(container, "getShowingKeyList");
+                if (list instanceof List<?> keys && !keys.isEmpty() && keys.get(0) instanceof String first) {
+                    key = first;
+                }
+            }
+            if (key == null) {
+                for (java.lang.reflect.Field f : container.getClass().getDeclaredFields()) {
+                    if (f.getType() == String.class) {
+                        f.setAccessible(true);
+                        Object v = f.get(container);
+                        if (v instanceof String s && !s.isEmpty()) { key = s; break; }
+                    }
+                }
+            }
+            if (key != null) {
+                for (java.lang.reflect.Method m : container.getClass().getDeclaredMethods()) {
+                    if (m.getParameterCount() == 1 && m.getParameterTypes()[0] == String.class
+                            && CAPSULE_VIEW.equals(m.getReturnType().getName())) {
+                        m.setAccessible(true);
+                        Object res = m.invoke(container, key);
+                        if (res instanceof View v) return v;
+                    }
+                }
+            }
+        } catch (Throwable ignored) { }
+        if (container instanceof ViewGroup group) {
+            for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                View child = group.getChildAt(i);
+                if (child.isShown() && CAPSULE_VIEW.equals(child.getClass().getName())) return child;
+            }
+        }
+        return null;
     }
     public static boolean enabled() {
         return StatusBarLyricHooks.lyricMode() == STATUSBAR_LYRIC_MODE_LIVE_ALERTS;
@@ -190,7 +289,7 @@ public final class FluidCloudLyricHooks {
                 if (space.getParent() != page || right.getParent() != page) return false;
                 sCapsule = capsule;
                 sContentView = content;
-                hookPluginTimeout(capsule.getClass().getClassLoader());
+                hookPluginTimeout(capsule);
                 sSection = (ViewGroup) section;
                 if (!retain) {
                     if (!(lyricView.getParent() instanceof ViewGroup)) { clear(); return false; }
@@ -231,8 +330,8 @@ public final class FluidCloudLyricHooks {
     private static View findMusicCapsule(View view) {
         if (!view.isShown()) return null;
         if (CAPSULE_VIEW.equals(view.getClass().getName())) {
-            if (!(view.getParent() instanceof View)
-                    || XposedHelpers.callMethod(view.getParent(), "g") != view) return null;
+            if (!(view.getParent() instanceof View parent)
+                    || currentCapsuleIn(parent) != view) return null;
             Object item = XposedHelpers.callMethod(view, "getViewItem");
             if (item == null) return null;
             String key = (String) XposedHelpers.getObjectField(item, "a");

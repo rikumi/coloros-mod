@@ -179,6 +179,15 @@ public final class XposedHelpers {
 
     // ------------------------------------------------------------------ 方法查找
 
+    public static Method findMethodExactIfExists(Class<?> clazz, String methodName, Class<?>... parameterTypes) {
+        if (clazz == null) return null;
+        try {
+            return findMethodExact(clazz, methodName, parameterTypes);
+        } catch (NoSuchMethodError e) {
+            return null;
+        }
+    }
+
     public static Method findMethodExact(Class<?> clazz, String methodName, Class<?>... parameterTypes) {
         Class<?>[] types = (parameterTypes == null) ? new Class<?>[0] : parameterTypes;
         MethodKey key = new MethodKey(clazz, methodName, Arrays.asList(types.clone()));

@@ -28,18 +28,35 @@ final class LauncherDockGapHooks {
         if (update == null) throw new NoSuchMethodException("workspace update");
         // WorkspaceParam.b holds its ViewParam padding; d caches bottom padding.
         Field padding = workspace.getDeclaredField("b");
-        Field rect = padding.getType().getDeclaredField("a");
+        Field rect = null;
+        try {
+            Field candidate = padding.getType().getDeclaredField("a");
+            if (!java.lang.reflect.Modifier.isStatic(candidate.getModifiers())
+                    && candidate.getType().isAssignableFrom(Rect.class)) {
+                rect = candidate;
+            }
+        } catch (NoSuchFieldException ignored) { }
+        if (rect == null) {
+            for (Field f : padding.getType().getDeclaredFields()) {
+                if (!java.lang.reflect.Modifier.isStatic(f.getModifiers())
+                        && f.getType().isAssignableFrom(Rect.class)) {
+                    rect = f;
+                    break;
+                }
+            }
+        }
         Field bottom = workspace.getDeclaredField("d");
-        // ColorOS 17.0.1.201 declares the padding slot as Object and stores a Rect.
-        if (!rect.getType().isAssignableFrom(Rect.class) || bottom.getType() != int.class)
+        // ColorOS 17.0.1/17.0.2 declares the padding slot as Object and stores a Rect.
+        if (rect == null || !rect.getType().isAssignableFrom(Rect.class) || bottom.getType() != int.class)
             throw new NoSuchFieldException("workspace padding contract");
-        padding.setAccessible(true); rect.setAccessible(true); bottom.setAccessible(true);
+        final Field rectField = rect;
+        padding.setAccessible(true); rectField.setAccessible(true); bottom.setAccessible(true);
         Method recalculate = update;
         XposedBridge.hookMethod(update, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam p) throws Throwable {
                 if (p.hasThrowable() || !readBool(KEY_INDICATOR_ENABLED, false)) return;
                 Object viewParam = padding.get(p.thisObject);
-                if (viewParam == null || !(rect.get(viewParam) instanceof Rect value)) return;
+                if (viewParam == null || !(rectField.get(viewParam) instanceof Rect value)) return;
                 int requested = Math.round(Math.max(0, Math.min(32,
                         readInt(KEY_INDICATOR_DP, INDICATOR_REDUCE_DP))) * density);
                 int delta = shift(value, requested, bottom.getInt(p.thisObject));

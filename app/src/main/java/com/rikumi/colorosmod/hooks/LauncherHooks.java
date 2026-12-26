@@ -882,40 +882,83 @@ public final class LauncherHooks {
 
     private static void hookPowerSaveTaskLocks(XC_LoadPackage.LoadPackageParam pkg) {
         try {
-            Class<?> manager = XposedHelpers.findClass("com.oplus.quickstep.applock.OplusLockManager", pkg.classLoader);
-            Class<?> modelType = XposedHelpers.findClass("com.oplus.quickstep.applock.AppLockModel", pkg.classLoader);
-            XposedHelpers.findAndHookMethod(modelType, "setIsVirtualizeLockData", boolean.class, new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam p) {
-                    // 此处已进入 SynchronizeInvocationHandler 的串行写入路径，不访问 Provider。
-                    if (!readBoolCached(KEY_POWER_SAVE_KEEP_LOCKED_TASKS_ENABLED, false)) return;
-                    p.args[0] = false;
-                    if (!XposedHelpers.getBooleanField(p.thisObject, "isVirtual")) {
-                        java.util.Map<?, ?> locks = (java.util.Map<?, ?>) XposedHelpers.callMethod(p.thisObject, "getAppLockInfoMap");
-                        for (Object info : locks.values()) {
-                            if (Boolean.TRUE.equals(XposedHelpers.callMethod(info, "isVirtualLock"))) {
-                                // 使原生 setter 一并恢复冷启动时载入的虚拟锁定缓存。
-                                XposedHelpers.setBooleanField(p.thisObject, "isVirtual", true);
-                                break;
+            Class<?> manager = XposedHelpers.findClassIfExists("com.oplus.quickstep.applock.OplusLockManager", pkg.classLoader);
+            Class<?> modelType = XposedHelpers.findClassIfExists("com.oplus.quickstep.applock.AppLockModel", pkg.classLoader);
+            if (manager != null && modelType != null) {
+                XposedHelpers.findAndHookMethod(modelType, "setIsVirtualizeLockData", boolean.class, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam p) {
+                        // 此处已进入 SynchronizeInvocationHandler 的串行写入路径，不访问 Provider。
+                        if (!readBoolCached(KEY_POWER_SAVE_KEEP_LOCKED_TASKS_ENABLED, false)) return;
+                        p.args[0] = false;
+                        if (!XposedHelpers.getBooleanField(p.thisObject, "isVirtual")) {
+                            java.util.Map<?, ?> locks = (java.util.Map<?, ?>) XposedHelpers.callMethod(p.thisObject, "getAppLockInfoMap");
+                            for (Object info : locks.values()) {
+                                if (Boolean.TRUE.equals(XposedHelpers.callMethod(info, "isVirtualLock"))) {
+                                    // 使原生 setter 一并恢复冷启动时载入的虚拟锁定缓存。
+                                    XposedHelpers.setBooleanField(p.thisObject, "isVirtual", true);
+                                    break;
+                                }
                             }
                         }
                     }
-                }
-            });
-            XposedHelpers.findAndHookMethod(manager, "updateLowPowerMode", new XC_MethodHook() {
+                });
+                XposedHelpers.findAndHookMethod(manager, "updateLowPowerMode", new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam p) {
+                        if (!readBool(KEY_POWER_SAVE_KEEP_LOCKED_TASKS_ENABLED, false)) return;
+                        // 仅屏蔽任务锁定模块的省电限制，继续向 AMS 发布真实锁定列表。
+                        Object model = XposedHelpers.callMethod(p.thisObject, "getAppLockModel");
+                        if (model != null) XposedHelpers.callMethod(model, "setIsVirtualizeLockData", false);
+                        XposedHelpers.setBooleanField(p.thisObject, "isLowPowerModCurrently", false);
+                        p.setResult(null);
+                    }
+                });
+                XposedHelpers.findAndHookMethod(manager, "canLockApp", String.class, String.class,
+                        android.content.Intent.class, new XC_MethodHook() {
+                            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                                if (readBool(KEY_POWER_SAVE_KEEP_LOCKED_TASKS_ENABLED, false))
+                                    XposedHelpers.setBooleanField(p.thisObject, "isLowPowerModCurrently", false);
+                            }
+                        });
+                refreshPowerSaveTaskLocks(readBoolCached(KEY_POWER_SAVE_KEEP_LOCKED_TASKS_ENABLED, false));
+                return;
+            }
+            // ColorOS 17.0.2.300+ R8: OplusLockManager -> com.oplus.quickstep.applock.b, AppLockModel -> s10 (implements IAppLockDataHandler).
+            Class<?> obfManager = XposedHelpers.findClass("com.oplus.quickstep.applock.b", pkg.classLoader);
+            Class<?> handlerIface = XposedHelpers.findClass("com.oplus.quickstep.applock.IAppLockDataHandler", pkg.classLoader);
+            Class<?> obfModel = XposedHelpers.findClassIfExists("s10", pkg.classLoader);
+            if (obfModel != null && handlerIface.isAssignableFrom(obfModel)) {
+                XposedHelpers.findAndHookMethod(obfModel, "setIsVirtualizeLockData", boolean.class, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam p) {
+                        if (!readBoolCached(KEY_POWER_SAVE_KEEP_LOCKED_TASKS_ENABLED, false)) return;
+                        p.args[0] = false;
+                        if (!XposedHelpers.getBooleanField(p.thisObject, "c")) {
+                            Object map = XposedHelpers.callMethod(p.thisObject, "a");
+                            if (map instanceof java.util.Map<?, ?> locks) {
+                                for (Object info : locks.values()) {
+                                    if (Boolean.TRUE.equals(XposedHelpers.callMethod(info, "isVirtualLock"))) {
+                                        XposedHelpers.setBooleanField(p.thisObject, "c", true);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            XposedHelpers.findAndHookMethod(obfManager, "t", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
                     if (!readBool(KEY_POWER_SAVE_KEEP_LOCKED_TASKS_ENABLED, false)) return;
-                    // 仅屏蔽任务锁定模块的省电限制，继续向 AMS 发布真实锁定列表。
-                    Object model = XposedHelpers.callMethod(p.thisObject, "getAppLockModel");
+                    Object model = XposedHelpers.callMethod(p.thisObject, "c");
                     if (model != null) XposedHelpers.callMethod(model, "setIsVirtualizeLockData", false);
-                    XposedHelpers.setBooleanField(p.thisObject, "isLowPowerModCurrently", false);
+                    XposedHelpers.setBooleanField(p.thisObject, "c", false);
                     p.setResult(null);
                 }
             });
-            XposedHelpers.findAndHookMethod(manager, "canLockApp", String.class, String.class,
+            XposedHelpers.findAndHookMethod(obfManager, "b", String.class, String.class,
                     android.content.Intent.class, new XC_MethodHook() {
                         @Override protected void beforeHookedMethod(MethodHookParam p) {
                             if (readBool(KEY_POWER_SAVE_KEEP_LOCKED_TASKS_ENABLED, false))
-                                XposedHelpers.setBooleanField(p.thisObject, "isLowPowerModCurrently", false);
+                                XposedHelpers.setBooleanField(p.thisObject, "c", false);
                         }
                     });
             refreshPowerSaveTaskLocks(readBoolCached(KEY_POWER_SAVE_KEEP_LOCKED_TASKS_ENABLED, false));
@@ -934,11 +977,19 @@ public final class LauncherHooks {
         LauncherIdleRefresh.post(sPowerSaveTaskLockToken, () -> {
             if (sLauncherClassLoader != loader) return;
             try {
-                Class<?> type = XposedHelpers.findClass("com.oplus.quickstep.applock.OplusLockManager", loader);
-                Object manager = XposedHelpers.callStaticMethod(type, "getInstance");
-                XposedHelpers.callMethod(manager, "updateLowPowerMode");
-                Object companion = XposedHelpers.getStaticObjectField(type, "INSTANCE");
-                XposedHelpers.callMethod(companion, "notifyLockViewUiUpdate");
+                Class<?> type = XposedHelpers.findClassIfExists("com.oplus.quickstep.applock.OplusLockManager", loader);
+                if (type != null) {
+                    Object manager = XposedHelpers.callStaticMethod(type, "getInstance");
+                    XposedHelpers.callMethod(manager, "updateLowPowerMode");
+                    Object companion = XposedHelpers.getStaticObjectField(type, "INSTANCE");
+                    XposedHelpers.callMethod(companion, "notifyLockViewUiUpdate");
+                    return;
+                }
+                Class<?> obfType = XposedHelpers.findClass("com.oplus.quickstep.applock.b", loader);
+                Object lazy = XposedHelpers.getStaticObjectField(obfType, "d");
+                Object manager = XposedHelpers.callMethod(lazy, "getValue");
+                if (manager != null) XposedHelpers.callMethod(manager, "t");
+                XposedHelpers.callStaticMethod(obfType, "a", true);
             } catch (Throwable t) { log("launcher power-save task lock refresh failed: " + t); }
         });
     }
@@ -985,23 +1036,34 @@ public final class LauncherHooks {
         try { LauncherIdleRefresh.hook(lpparam); }
         catch (Throwable error) { log("launcher idle refresh hooks unavailable: " + error); }
         try {
-
-            XposedHelpers.findAndHookDeclaredMethod("com.android.launcher3.Launcher", lpparam.classLoader,
-                    "finishBindingItems", XposedHelpers.findClass("com.android.launcher3.util.IntSet", lpparam.classLoader),
-                    new XC_MethodHook() {
-                        @Override protected void afterHookedMethod(MethodHookParam p) {
-                            if (p.thisObject instanceof android.app.Activity activity) {
-                                LauncherIconGapHooks.onWorkspaceBound(activity.getWindow().getDecorView());
-                                LauncherIconAppearanceHooks.onWorkspaceBound(activity.getWindow().getDecorView());
-                            }
-                            LauncherStartupRefresh.onBound(p.thisObject, lpparam.classLoader);
-                            synchronized (sHiddenSettingsLock) {
-                                if (!sModelReloadActive || !sInitialModelReloadPending || sPendingModelReloads > 0) return;
-                                sPendingModelReloads++;
-                            }
-                            reloadLauncherModelWhenReady(new android.os.Handler(android.os.Looper.getMainLooper()), 0, true);
-                        }
-                    });
+            Class<?> intSetClass = XposedHelpers.findClass("com.android.launcher3.util.IntSet", lpparam.classLoader);
+            XC_MethodHook bindHook = new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.thisObject instanceof android.app.Activity activity) {
+                        LauncherIconGapHooks.onWorkspaceBound(activity.getWindow().getDecorView());
+                        LauncherIconAppearanceHooks.onWorkspaceBound(activity.getWindow().getDecorView());
+                    }
+                    LauncherStartupRefresh.onBound(p.thisObject, lpparam.classLoader);
+                    synchronized (sHiddenSettingsLock) {
+                        if (!sModelReloadActive || !sInitialModelReloadPending || sPendingModelReloads > 0) return;
+                        sPendingModelReloads++;
+                    }
+                    reloadLauncherModelWhenReady(new android.os.Handler(android.os.Looper.getMainLooper()), 0, true);
+                }
+            };
+            boolean boundHooked = false;
+            for (String targetClass : new String[]{
+                    "com.android.launcher3.Launcher",
+                    "com.android.launcher3.BaseQuickstepLauncher",
+                    "com.android.launcher.Launcher"}) {
+                Class<?> cls = XposedHelpers.findClassIfExists(targetClass, lpparam.classLoader);
+                if (cls != null && hasDeclaredMethod(cls, "finishBindingItems", intSetClass)) {
+                    XposedHelpers.findAndHookDeclaredMethod(cls, "finishBindingItems", intSetClass, bindHook);
+                    boundHooked = true;
+                    break;
+                }
+            }
+            if (!boundHooked) log("hide launcher apps first-bind hook failed: finishBindingItems not found");
         } catch (Throwable error) { log("hide launcher apps first-bind hook failed: " + error); }
         hookUpdateDotAndSecondaryMenu(lpparam);
         hookPowerSaveTaskLocks(lpparam);
@@ -2126,6 +2188,7 @@ public final class LauncherHooks {
             XC_MethodHook forceZero = new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args.length == 0 || !(param.args[0] instanceof Float)) return;
                     if (!readBool(KEY_EDIT_MODE_BG_TRANSPARENT_ENABLED, false)) return;
                     try {
                         Object launcher = XposedHelpers.getObjectField(param.thisObject, "mLauncher");
@@ -2135,22 +2198,13 @@ public final class LauncherHooks {
                     }
                 }
             };
-            XposedHelpers.findAndHookMethod(depthClass, "setBlur", float.class, forceZero);
-            XposedHelpers.findAndHookMethod(depthClass, "setBlur", float.class, boolean.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!readBool(KEY_EDIT_MODE_BG_TRANSPARENT_ENABLED, false)) return;
-                            try {
-                                Object launcher = XposedHelpers.getObjectField(param.thisObject, "mLauncher");
-                                if (isLauncherEditMode(launcher)) param.args[0] = 0f;
-                            } catch (Throwable t) {
-                                log("edit mode depth blur hook error: " + t);
-                            }
-                        }
-                    });
-            XposedHelpers.findAndHookMethod(depthClass, "setBlurWithoutAnim", float.class, forceZero);
-            log("HOOK OK launcher OplusDepthController blur paths (edit bg transparent)");
+            int hooked = XposedBridge.hookAllMethods(depthClass, "setBlur", forceZero).size()
+                    + XposedBridge.hookAllMethods(depthClass, "setBlurWithoutAnim", forceZero).size();
+            if (hooked > 0) {
+                log("HOOK OK launcher OplusDepthController blur paths (edit bg transparent)");
+            } else {
+                log("HOOK FAIL launcher OplusDepthController blur paths: no matching methods");
+            }
         } catch (Throwable t) {
             log("HOOK FAIL launcher OplusDepthController blur paths (edit bg transparent): " + t);
         }

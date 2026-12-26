@@ -58,9 +58,13 @@ final class SystemNotificationGroupHooks {
         try {
             Class<?> type = XposedHelpers.findClass("com.android.systemui.statusbar.notification.collection.NotifCollection", lp.classLoader);
             // 先检查必要接口；不兼容时不安装分组 hook，也不在异步 refresh 中调用缺失的方法。
-            Method rebuild;
-            try { rebuild = type.getDeclaredMethod("dispatchEventsAndRebuildList", String.class); }
-            catch (NoSuchMethodException missingReason) {
+            Method rebuild = XposedHelpers.findMethodExactIfExists(
+                    type, "dispatchEventsAndRebuildList", String.class, boolean.class);
+            if (rebuild == null) {
+                rebuild = XposedHelpers.findMethodExactIfExists(
+                        type, "dispatchEventsAndRebuildList", String.class);
+            }
+            if (rebuild == null) {
                 rebuild = type.getDeclaredMethod("dispatchEventsAndRebuildList");
             }
             rebuild.setAccessible(true);
@@ -71,7 +75,7 @@ final class SystemNotificationGroupHooks {
                 }
             });
 
-            XposedHelpers.findAndHookMethod(type, "applyRanking", RankingMap.class, new XC_MethodHook() {
+            XposedBridge.hookAllMethods(type, "applyRanking", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
                     Map<String, Object> hidden = new LinkedHashMap<>();
                     Iterator<Map.Entry<String, Object>> it = entries(p.thisObject).entrySet().iterator();
@@ -87,17 +91,24 @@ final class SystemNotificationGroupHooks {
                 }
             });
 
-            XposedHelpers.findAndHookMethod("com.android.systemui.statusbar.notification.collection.ShadeListBuilder", lp.classLoader,
-                    "maybeSuppressGroupChange", XposedHelpers.findClass("com.android.systemui.statusbar.notification.collection.NotificationEntry", lp.classLoader),
-                    List.class, new XC_MethodHook() {
-                        @Override protected void beforeHookedMethod(MethodHookParam p) {
-                            StatusBarNotification n = sbn(p.args[0]);
-                            if (!"android".equals(n.getPackageName())) return;
-                            Object previous = XposedHelpers.callMethod(XposedHelpers.callMethod(p.args[0], "getPreviousAttachState"), "getParent");
-                            if (enabled() || (previous != null && String.valueOf(XposedHelpers.callMethod(previous, "getKey")).endsWith("g:" + TAG)))
-                                p.setResult(false);
-                        }
-                    });
+            Class<?> builderClass = XposedHelpers.findClass(
+                    "com.android.systemui.statusbar.notification.collection.ShadeListBuilder", lp.classLoader);
+            Class<?> entryClass = XposedHelpers.findClass(
+                    "com.android.systemui.statusbar.notification.collection.NotificationEntry", lp.classLoader);
+            XC_MethodHook suppressHook = new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    if (p.args.length == 0 || !entryClass.isInstance(p.args[0])) return;
+                    StatusBarNotification n = sbn(p.args[0]);
+                    if (!"android".equals(n.getPackageName())) return;
+                    Object previous = XposedHelpers.callMethod(XposedHelpers.callMethod(p.args[0], "getPreviousAttachState"), "getParent");
+                    if (enabled() || (previous != null && String.valueOf(XposedHelpers.callMethod(previous, "getKey")).endsWith("g:" + TAG)))
+                        p.setResult(false);
+                }
+            };
+            if (XposedBridge.hookAllMethods(builderClass, "maybeSuppressParentChange", suppressHook).isEmpty()) {
+                XposedHelpers.findAndHookMethod(builderClass, "maybeSuppressGroupChange",
+                        entryClass, List.class, suppressHook);
+            }
             String force = "com.oplus.systemui.notification.data.forcegroup.OplusNotificationForceGroupExImpl";
             XposedHelpers.findAndHookMethod(force, lp.classLoader, "startGroupNotifs", List.class, new XC_MethodHook() {
                 @Override @SuppressWarnings("unchecked") protected void beforeHookedMethod(MethodHookParam p) {
@@ -137,16 +148,18 @@ final class SystemNotificationGroupHooks {
                         p.setResult(group(user(n)));
                 }
             });
-            XposedHelpers.findAndHookMethod(force, lp.classLoader, "includeOplusAutoGroupToDismiss", List.class, Collection.class, new XC_MethodHook() {
+            Class<?> forceClass = XposedHelpers.findClass(force, lp.classLoader);
+            XposedBridge.hookAllMethods(forceClass, "includeOplusAutoGroupToDismiss", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
-                    List<?> requested = (List<?>) p.args[0];
+                    if (p.args.length < 2 || !(p.args[0] instanceof List<?> requested)
+                            || !(p.args[1] instanceof Collection<?> activeEntries)) return;
                     if (!enabled()) return;
                     Map<String, Object> output = new LinkedHashMap<>();
                     for (Object request : requested) {
                         Object entry = XposedHelpers.callMethod(request, "getEntry");
                         if (entry == null) continue;
                         if (!own(sbn(entry))) { output.putIfAbsent(sbn(entry).getKey(), request); continue; }
-                        for (Object child : (Collection<?>) p.args[1]) {
+                        for (Object child : activeEntries) {
                             if (leaf(child) && user(sbn(child)) == user(sbn(entry)) && sbn(child).isClearable()
                                     && !output.containsKey(sbn(child).getKey()))
                                 output.put(sbn(child).getKey(), XposedHelpers.callMethod(request, "copyForEntry", child));
@@ -251,8 +264,10 @@ final class SystemNotificationGroupHooks {
         Method method = dispatch;
         if (method == null) return;
         try {
-            if (method.getParameterCount() == 0) method.invoke(owner);
-            else method.invoke(owner, reason);
+            int count = method.getParameterCount();
+            if (count == 0) method.invoke(owner);
+            else if (count == 1) method.invoke(owner, reason);
+            else method.invoke(owner, reason, false);
         } catch (Throwable error) { log("system notification grouping rebuild failed: " + error); }
     }
 }

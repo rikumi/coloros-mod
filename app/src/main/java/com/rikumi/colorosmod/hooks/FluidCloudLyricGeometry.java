@@ -309,7 +309,7 @@ final class FluidCloudLyricGeometry {
     private static boolean active() {
         return sCapsule != null && (sRestoring || (sText != null
                 && sText.getParent() == sLeft)) && sCapsule.isShown()
-                && XposedHelpers.callMethod(sContainer, "g") == sCapsule;
+                && FluidCloudLyricHooks.currentCapsuleIn(sContainer) == sCapsule;
     }
 
     private static void installHooks(Class<?> capsule, Class<?> content, Class<?> container) {
@@ -442,10 +442,8 @@ final class FluidCloudLyricGeometry {
 
     private static View currentCapsule() {
         if (sContainer == null) return sCapsule;
-        try {
-            Object current = XposedHelpers.callMethod(sContainer, "g");
-            return current instanceof View ? (View) current : sCapsule;
-        } catch (Throwable ignored) { return sCapsule; }
+        View current = FluidCloudLyricHooks.currentCapsuleIn(sContainer);
+        return current != null ? current : sCapsule;
     }
 
     private static void setDrawableBounds(View capsule) {

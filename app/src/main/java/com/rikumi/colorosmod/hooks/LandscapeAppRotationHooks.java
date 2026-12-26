@@ -60,8 +60,14 @@ final class LandscapeAppRotationHooks {
             if (target != null) return target;
         }
 
-        // Launcher 17.6.3 moves the resolver to aw1.s(wi9).
+        // Launcher 17.0.2.300 moves the resolver to tp1.n(uk9).
         Method method = findMergedResolver(loader, direction,
+                new String[]{"tp1", "defpackage.tp1"}, "n",
+                new String[]{"uk9", "defpackage.uk9"});
+        if (method != null) return method;
+
+        // Launcher 17.6.3 moves the resolver to aw1.s(wi9).
+        method = findMergedResolver(loader, direction,
                 new String[]{"defpackage.aw1", "aw1"}, "s",
                 new String[]{"defpackage.wi9", "wi9"});
         if (method != null) return method;

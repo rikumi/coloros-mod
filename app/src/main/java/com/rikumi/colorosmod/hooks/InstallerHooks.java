@@ -35,16 +35,33 @@ public final class InstallerHooks {
 
     public static void hook(XC_LoadPackage.LoadPackageParam lp) {
         try {
-
-            XposedHelpers.findAndHookMethod("e1.k", lp.classLoader, "v", Context.class, Intent.class,
-                    new XC_MethodHook() {
-                        @Override protected void beforeHookedMethod(MethodHookParam p) {
-                            Intent intent = (Intent) p.args[1];
-                            if (intent != null && "oplus.intent.action.CHECK_APK_VIRUS".equals(intent.getAction())
-                                    && readBool(DISABLE_SCAN, false)) p.setResult(null);
-                        }
-                    });
-        } catch (Throwable error) { log("installer scan hook failed: " + error); }
+            // Version-independent virus scan bypass: both legacy e1.k.v and 17.0.2.300 wa0.n
+            // resolve oplus.intent.action.CHECK_APK_VIRUS through PackageManager#queryIntentServices.
+            Class<?> appPm = XposedHelpers.findClass("android.app.ApplicationPackageManager", lp.classLoader);
+            XposedBridge.hookAllMethods(appPm, "queryIntentServices", new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    if (p.args.length > 0 && p.args[0] instanceof Intent intent
+                            && "oplus.intent.action.CHECK_APK_VIRUS".equals(intent.getAction())
+                            && readBool(DISABLE_SCAN, false)) {
+                        p.setResult(java.util.Collections.emptyList());
+                    }
+                }
+            });
+        } catch (Throwable error) { log("installer scan PackageManager hook failed: " + error); }
+        try {
+            Class<?> legacyResolver = XposedHelpers.findClassIfExists("e1.k", lp.classLoader);
+            if (legacyResolver != null && XposedHelpers.findMethodExactIfExists(
+                    legacyResolver, "v", Context.class, Intent.class) != null) {
+                XposedHelpers.findAndHookMethod(legacyResolver, "v", Context.class, Intent.class,
+                        new XC_MethodHook() {
+                            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                                Intent intent = (Intent) p.args[1];
+                                if (intent != null && "oplus.intent.action.CHECK_APK_VIRUS".equals(intent.getAction())
+                                        && readBool(DISABLE_SCAN, false)) p.setResult(null);
+                            }
+                        });
+            }
+        } catch (Throwable error) { log("installer legacy scan hook failed: " + error); }
         // The legacy Activity can have the static intent resolver inlined by dex2oat.
         // Deoptimize its actual scan callers so the resolver hook also runs there.
         Class<?> first = XposedHelpers.findClassIfExists(FIRST, lp.classLoader);

@@ -366,8 +366,8 @@ public final class KeyguardHooks {
 
         // 3) 系统侧滑返回放行: 临时摘掉 mSysUiFlags 里的 keyguard 位, 让侧滑走完系统 back 链路
         try {
-            XposedHelpers.findAndHookMethod(
-                    CLS_SIDE_GESTURE_DETECTOR, lpparam.classLoader, "onMotionEventImpl", MotionEvent.class,
+            Class<?> detectorClass = XposedHelpers.findClass(CLS_SIDE_GESTURE_DETECTOR, lpparam.classLoader);
+            if (XposedBridge.hookAllMethods(detectorClass, "onMotionEventImpl",
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
@@ -392,8 +392,11 @@ public final class KeyguardHooks {
                                 XposedHelpers.setLongField(param.thisObject, "mSysUiFlags", (Long) saved);
                             }
                         }
-                    });
-            log("HOOK OK SideGestureDetector#onMotionEventImpl (bouncer_swipe_back)");
+                    }).isEmpty()) {
+                log("HOOK FAIL SideGestureDetector#onMotionEventImpl: method not found");
+            } else {
+                log("HOOK OK SideGestureDetector#onMotionEventImpl (bouncer_swipe_back)");
+            }
         } catch (Throwable t) {
             log("HOOK FAIL SideGestureDetector#onMotionEventImpl :: " + Log.getStackTraceString(t));
         }

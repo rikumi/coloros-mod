@@ -69,16 +69,21 @@ public final class DrawerInstallTimeHooks {
         active = true;
         DrawerIndexHooks.hook(lp);
         try {
-            XposedHelpers.findAndHookMethod("com.android.launcher3.allapps.OplusAlphabeticalAppsList",
-                    lp.classLoader, "drawAppSort", int.class, new XC_MethodHook() {
+            Class<?> listClass = XposedHelpers.findClass(
+                    "com.android.launcher3.allapps.OplusAlphabeticalAppsList", lp.classLoader);
+            if (com.rikumi.colorosmod.xposed.XposedBridge.hookAllMethods(listClass, "drawAppSort", new XC_MethodHook() {
                         @Override protected void beforeHookedMethod(MethodHookParam p) {
+                            if (p.args.length == 0 || !(p.args[0] instanceof Integer)) return;
                             if (!isDrawer(p.thisObject)) return;
                             boolean enabled = readBool(KEY, false);
                             lists.put(p.thisObject, enabled);
                             if (enabled) p.args[0] = 2;
                         }
-                    });
-            log("HOOK OK OplusAlphabeticalAppsList#drawAppSort (install-time sort)");
+                    }).isEmpty()) {
+                log("HOOK FAIL drawer install-time sort: drawAppSort not found");
+            } else {
+                log("HOOK OK OplusAlphabeticalAppsList#drawAppSort (install-time sort)");
+            }
         } catch (Throwable t) { log("HOOK FAIL drawer install-time sort: " + t); }
 
         // 新旧桌面分别在这两个列表实现上计算字母条是否可用。

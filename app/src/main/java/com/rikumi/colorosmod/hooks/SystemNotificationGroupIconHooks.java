@@ -83,14 +83,26 @@ final class SystemNotificationGroupIconHooks {
                             if (state != null) state.apply();
                         }
                     });
-            XposedHelpers.findAndHookMethod(manager, lp.classLoader, "access$initPillBgAndNumberColor",
-                    XposedHelpers.findClass(manager, lp.classLoader), FrameLayout.class, info, TextView.class,
-                    new XC_MethodHook() {
-                        @Override protected void afterHookedMethod(MethodHookParam p) {
-                            State state = pills.get(p.args[1]);
-                            if (state != null) { state.capture((FrameLayout) p.args[1]); state.apply(); }
-                        }
-                    });
+            Class<?> managerClass = XposedHelpers.findClass(manager, lp.classLoader);
+            if (XposedHelpers.findMethodExactIfExists(managerClass, "initPillBgAndNumberColor",
+                    FrameLayout.class, info, TextView.class) != null) {
+                XposedHelpers.findAndHookMethod(managerClass, "initPillBgAndNumberColor",
+                        FrameLayout.class, info, TextView.class, new XC_MethodHook() {
+                            @Override protected void afterHookedMethod(MethodHookParam p) {
+                                State state = pills.get(p.args[0]);
+                                if (state != null) { state.capture((FrameLayout) p.args[0]); state.apply(); }
+                            }
+                        });
+            } else {
+                XposedHelpers.findAndHookMethod(managerClass, "access$initPillBgAndNumberColor",
+                        managerClass, FrameLayout.class, info, TextView.class,
+                        new XC_MethodHook() {
+                            @Override protected void afterHookedMethod(MethodHookParam p) {
+                                State state = pills.get(p.args[1]);
+                                if (state != null) { state.capture((FrameLayout) p.args[1]); state.apply(); }
+                            }
+                        });
+            }
         } catch (Throwable error) { log("system notification group icon palette hook failed: " + error); }
     }
     static void iconUpdated(ImageView icon) {

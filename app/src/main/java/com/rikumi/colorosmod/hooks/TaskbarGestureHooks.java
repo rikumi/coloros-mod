@@ -218,16 +218,20 @@ public final class TaskbarGestureHooks {
         try {
             Class<?> service = XposedHelpers.findClass(
                     "com.android.quickstep.OplusBaseTouchInteractionService", loader);
-            String inputMethod = "onInputEvent";
-            try {
-                XposedHelpers.findMethodExact(service, inputMethod, InputEvent.class);
-            } catch (NoSuchMethodError missing) {
-                // ColorOS 17 的原始输入入口改名为 K(InputEvent)。
-                Method method = XposedHelpers.findMethodExact(service, "K", InputEvent.class);
-                if (method.getReturnType() != void.class) throw missing;
-                inputMethod = method.getName();
+            Method inputMethod = XposedHelpers.findMethodExactIfExists(service, "onInputEvent", InputEvent.class);
+            if (inputMethod == null) {
+                // ColorOS 17 renames onInputEvent(InputEvent) via R8 (e.g. K in 17.6.3, B in 17.0.2.300).
+                for (Method candidate : service.getDeclaredMethods()) {
+                    if (candidate.getReturnType() == void.class
+                            && candidate.getParameterCount() == 1
+                            && candidate.getParameterTypes()[0] == InputEvent.class) {
+                        inputMethod = candidate;
+                        break;
+                    }
+                }
             }
-            XposedHelpers.findAndHookDeclaredMethod(service, inputMethod, InputEvent.class,
+            if (inputMethod == null) throw new NoSuchMethodError("OplusBaseTouchInteractionService input handler");
+            XposedBridge.hookMethod(inputMethod,
                     new XC_MethodHook() {
                         @Override protected void beforeHookedMethod(MethodHookParam param) {
                             if (replaying || !(param.args[0] instanceof MotionEvent)) return;

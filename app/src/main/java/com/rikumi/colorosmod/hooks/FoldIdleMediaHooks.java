@@ -189,12 +189,15 @@ public final class FoldIdleMediaHooks {
             }
             Class<?> media = XposedHelpers.findClass(MEDIA_VIEW, pkg.classLoader);
             Class<?> data = XposedHelpers.findClass("com.android.systemui.media.controls.shared.model.MediaData", pkg.classLoader);
-            XposedHelpers.findAndHookMethod(media, "bindMediaDataInner", data, String.class, new XC_MethodHook() {
+            if (XposedBridge.hookAllMethods(media, "bindMediaDataInner", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.args.length == 0 || (p.args[0] != null && !data.isInstance(p.args[0]))) return;
                     mediaPlaying.put((View) p.thisObject, p.args[0] != null && Boolean.TRUE.equals(XposedHelpers.callMethod(p.args[0], "isPlaying")));
                     refresh();
                 }
-            });
+            }).isEmpty()) {
+                log("HOOK FAIL control center reflow: bindMediaDataInner not found");
+            }
         } catch (Throwable t) { log("HOOK FAIL control center reflow: " + t); }
     }
 

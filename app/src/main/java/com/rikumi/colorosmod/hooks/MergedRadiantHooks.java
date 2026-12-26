@@ -35,6 +35,7 @@ public final class MergedRadiantHooks {
     private static int activeAttr, inactiveAttr, inoperableAttr, unavailableAttr;
     private static boolean restoring, settingTint;
     private static boolean activeBlurAvailable;
+    private static boolean activeBlurModern7Arg;
     private static boolean activeBlurHasMirrorScale;
     private static final WeakHashMap<View, Card> cards = new WeakHashMap<>();
     private static final WeakHashMap<View, WeakReference<Object>> icons = new WeakHashMap<>();
@@ -63,10 +64,18 @@ public final class MergedRadiantHooks {
                 activeBlurHasMirrorScale = true;
             }
             activeBlurAvailable = false;
+            activeBlurModern7Arg = false;
             try {
                 seekBarBlurManager = XposedHelpers.findClass("com.oplus.systemui.qs.base.util.QsSeekBarBlurManager", pkg.classLoader);
-                XposedHelpers.findMethodBestMatch(seekBarBlurManager, "getSeekBarActiveDrawable", View.class);
-                activeBlurAvailable = true;
+                if (XposedHelpers.findMethodExactIfExists(seekBarBlurManager, "getSeekBarActiveDrawable",
+                        View.class, android.graphics.Rect.class, float.class, float.class,
+                        boolean.class, boolean.class, float.class) != null) {
+                    activeBlurModern7Arg = true;
+                    activeBlurAvailable = true;
+                } else {
+                    XposedHelpers.findMethodBestMatch(seekBarBlurManager, "getSeekBarActiveDrawable", View.class);
+                    activeBlurAvailable = true;
+                }
             } catch (Throwable t) { log("radiant active blur unavailable; using solid circle: " + t); }
             colorUtil = XposedHelpers.findClass("com.oplus.systemui.qs.base.util.QsColorUtil", pkg.classLoader);
             hookThemeAccent(pkg.classLoader);
@@ -455,14 +464,21 @@ public final class MergedRadiantHooks {
                 try {
                     boolean night = tile.getResources().getConfiguration().isNightModeActive();
                     Drawable activeShape = card.activeShape == null ? null : card.activeShape.get();
-                    if (activeShape == null || card.activeNight != night) {
-                        activeShape = (Drawable) XposedHelpers.callMethod(
-                                XposedHelpers.getStaticObjectField(seekBarBlurManager, "INSTANCE"), "getSeekBarActiveDrawable", circle);
+                    if (activeShape == null || card.activeNight != night || (activeBlurModern7Arg && card.activeSize != size)) {
+                        Object manager = XposedHelpers.getStaticObjectField(seekBarBlurManager, "INSTANCE");
+                        if (activeBlurModern7Arg) {
+                            activeShape = (Drawable) XposedHelpers.callMethod(manager, "getSeekBarActiveDrawable",
+                                    circle, new android.graphics.Rect(0, 0, size, size),
+                                    size / 2f, 0f, false, false, 1f);
+                            card.activeSize = size;
+                        } else {
+                            activeShape = (Drawable) XposedHelpers.callMethod(manager, "getSeekBarActiveDrawable", circle);
+                            card.activeSize = 0;
+                        }
                         card.activeShape = new WeakReference<>(activeShape);
                         card.activeNight = night;
-                        card.activeSize = 0;
                     }
-                    if (card.activeSize != size) {
+                    if (!activeBlurModern7Arg && card.activeSize != size) {
                         Object proxy = XposedHelpers.callMethod(activeShape, "getViewBlurProxy");
                         Object config = XposedHelpers.callMethod(proxy, "getBlurConfig");
                         XposedHelpers.callMethod(config, "setCornerRadius", size / 2f);

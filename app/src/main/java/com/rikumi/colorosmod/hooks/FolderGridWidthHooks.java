@@ -12,8 +12,13 @@ import java.lang.reflect.Method;
 final class FolderGridWidthHooks {
     static final String NATIVE_COLUMNS = "colorosmodFolderNativeColumns";
 
-    static void hook(Class<?> deviceProfile, Class<?> idpClass) throws NoSuchMethodException {
-        Class<?> folderParam = deviceProfile.getDeclaredMethod("folder").getReturnType();
+    static void hook(Class<?> deviceProfile, Class<?> idpClass) throws ReflectiveOperationException {
+        Class<?> folderParam;
+        try {
+            folderParam = deviceProfile.getDeclaredField("mFolderParam").getType();
+        } catch (NoSuchFieldException legacy) {
+            folderParam = deviceProfile.getDeclaredMethod("folder").getReturnType();
+        }
         // ColorOS 17's FolderParam.i(float, Resources, OplusInvariantDeviceProfile)
         // recalculates cells after construction too. Resolve the inspected signature
         // through DeviceProfile.folder() so its obfuscated class name is not fixed.

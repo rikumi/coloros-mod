@@ -97,12 +97,14 @@ public final class RecentFreeformHistoryHooks {
         // 部分固件/关闭入口直接调用 controller，不经过 ExitFlexibleTaskToBackStrategy。
         try {
             Class<?> taskClass = XposedHelpers.findClass("com.android.server.wm.Task", lp.classLoader);
-            XposedHelpers.findAndHookMethod("com.android.server.wm.FlexibleTaskController", lp.classLoader,
-                    "exitFlexibleTask", taskClass, boolean.class, int.class, int.class, boolean.class, boolean.class,
+            Class<?> controllerClass = XposedHelpers.findClass("com.android.server.wm.FlexibleTaskController", lp.classLoader);
+            XposedBridge.hookAllMethods(controllerClass, "exitFlexibleTask",
                     new XC_MethodHook() {
                         @Override protected void beforeHookedMethod(MethodHookParam p) {
+                            if (p.args.length < 6 || !taskClass.isInstance(p.args[0])
+                                    || !(p.args[2] instanceof Integer exitTo)) return;
                             Object task = p.args[0];
-                            if (task != null && (Integer) p.args[2] == 0 && floating(task)) {
+                            if (exitTo == 0 && floating(task)) {
                                 p.setObjectExtra("previousClosed", XposedHelpers.getAdditionalInstanceField(task, CLOSED));
                                 p.setObjectExtra("recordedClosed", true);
                                 recordClosed(task);

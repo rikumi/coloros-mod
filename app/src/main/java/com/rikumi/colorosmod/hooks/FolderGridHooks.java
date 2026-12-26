@@ -29,14 +29,12 @@ final class FolderGridHooks {
     static void hook(XC_LoadPackage.LoadPackageParam lp) {
         idpClass = XposedHelpers.findClass("com.android.launcher3.InvariantDeviceProfile", lp.classLoader);
         Class<?> oplus = XposedHelpers.findClass("com.android.launcher3.OplusInvariantDeviceProfile", lp.classLoader);
-        Class<?> info = XposedHelpers.findClass("com.android.launcher3.util.DisplayController$Info", lp.classLoader);
-        Class<?> option = XposedHelpers.findClass("com.android.launcher3.InvariantDeviceProfile$DisplayOption", lp.classLoader);
-        XposedHelpers.findAndHookMethod(oplus, "initGridExt", Context.class, info, option, int.class,
+        if (XposedBridge.hookAllMethods(oplus, "initGridExt",
                 new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam p) {
-                        if (!active) return;
+                        if (!active || p.args.length == 0 || !(p.args[0] instanceof Context ctx)) return;
                         p.setObjectExtra("previousFolderInit", initializing.get());
-                        Init state = new Init(p.thisObject, ((Context) p.args[0]).getApplicationContext());
+                        Init state = new Init(p.thisObject, ctx.getApplicationContext());
                         p.setObjectExtra("folderInit", state);
                         initializing.set(state);
                         // A cached DeviceProfile already contains cell dimensions. Do
@@ -69,7 +67,9 @@ final class FolderGridHooks {
                             if (previous == null) initializing.remove(); else initializing.set(previous);
                         }
                     }
-                });
+                }).isEmpty()) {
+            throw new NoSuchMethodError("OplusInvariantDeviceProfile#initGridExt");
+        }
         Class<?> dp = XposedHelpers.findClass("com.android.launcher3.DeviceProfile", lp.classLoader);
         XposedBridge.hookAllConstructors(dp, new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) {
@@ -190,14 +190,31 @@ final class FolderGridHooks {
             }
             if (host == null) return;
             if (idp == null) idp = XposedHelpers.callMethod(XposedHelpers.getStaticObjectField(idpClass, "INSTANCE"), "get", host);
-            String gridName = (String) XposedHelpers.callStaticMethod(idpClass, "getCurrentGridName", host);
+            String gridName;
+            if (XposedHelpers.findMethodExactIfExists(idp.getClass(), "getGridOptionName") != null
+                    || XposedHelpers.findMethodExactIfExists(idpClass, "getGridOptionName") != null) {
+                gridName = (String) XposedHelpers.callMethod(idp, "getGridOptionName");
+            } else {
+                gridName = (String) XposedHelpers.callStaticMethod(idpClass, "getCurrentGridName", host);
+            }
             clearCache(idp);
             rebuilding.set(true);
             try { XposedHelpers.callMethod(idp, "initGrid", host, gridName, true); }
             finally { rebuilding.remove(); }
             // Native model-state comparison excludes folder dimensions. Force the
             // regular IDP change notification so bound folders and previews rebind.
-            XposedHelpers.callMethod(idp, "notifyOnIdpChangeCompat", idp, true);
+            if (XposedHelpers.findMethodExactIfExists(idpClass, "notifyOnIdpChangeCompat", idpClass, boolean.class) != null) {
+                XposedHelpers.callMethod(idp, "notifyOnIdpChangeCompat", idp, true);
+            } else {
+                Object listeners = XposedHelpers.getObjectField(idp, "mChangeListeners");
+                if (listeners instanceof Iterable<?> iterable) {
+                    for (Object listener : new java.util.ArrayList<>((java.util.Collection<?>) iterable)) {
+                        if (listener == null) continue;
+                        try { XposedHelpers.callMethod(listener, "onIdpChanged", 0, true); } catch (Throwable ignored) { }
+                        try { XposedHelpers.callMethod(listener, "onIdpChangedCompat", 0); } catch (Throwable ignored) { }
+                    }
+                }
+            }
             log("launcher folder grid rebuilt");
         } catch (Throwable error) { log("launcher folder grid refresh failed: " + error); }
     }
