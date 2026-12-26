@@ -17,6 +17,7 @@ final class MonochromeIconTintHooks {
     private static final WeakHashMap<View, Boolean> nativeColorable = new WeakHashMap<>();
     private static Method updateIconColor;
     private static boolean hasColorable;
+    private static boolean hasSharedDrawableLoader;
     private static final WeakHashMap<View, Drawable> legacyMasks = new WeakHashMap<>();
 
     static void hook(XC_LoadPackage.LoadPackageParam lp) {
@@ -56,7 +57,35 @@ final class MonochromeIconTintHooks {
                 }
             });
             if (!hasColorable) hookLegacyDrawable(lp, iconClass);
+            else hookSharedStatusBarIconDrawable(lp, iconClass);
         } catch (Throwable error) { log("monochrome icon tint hook failed: " + error); }
+    }
+
+    private static void hookSharedStatusBarIconDrawable(XC_LoadPackage.LoadPackageParam lp, Class<?> iconClass) {
+        hasSharedDrawableLoader = false;
+        try {
+            Class<?> controller = XposedHelpers.findClassIfExists(
+                    "com.oplus.systemui.statusbar.phone.StatusBarIconControllerExImpl", lp.classLoader);
+            Class<?> descriptor = XposedHelpers.findClassIfExists(
+                    "com.android.internal.statusbar.StatusBarIcon", lp.classLoader);
+            if (controller == null || descriptor == null) return;
+            controller.getDeclaredMethod("updateStatusBarIconDrawable",
+                    iconClass, StatusBarNotification.class, descriptor, boolean.class);
+            XposedHelpers.findAndHookMethod(controller, "updateStatusBarIconDrawable",
+                    iconClass, StatusBarNotification.class, descriptor, boolean.class, new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam p) {
+                            View view = (View) p.args[0];
+                            // ColorOS 17.0.2.300's SharedIconManager keys NotifSmallIcon by AppIcon when
+                            // oplus_smallicon_use_app_icon is set, overwriting our substituted small icon
+                            // with the launcher app icon before tinting turns it solid white.
+                            if (MonochromeNotificationHooks.enlargedIcon(view)) p.setResult(false);
+                        }
+                    });
+            hasSharedDrawableLoader = true;
+            log("HOOK OK StatusBarIconControllerExImpl#updateStatusBarIconDrawable (shared icon bypass)");
+        } catch (NoSuchMethodException ignored) {
+            // ColorOS 16 / earlier ColorOS 17 loads StatusBarIcon#icon directly without SharedIconManager.
+        } catch (Throwable error) { log("monochrome shared icon hook failed: " + error); }
     }
 
     private static void hookLegacyDrawable(XC_LoadPackage.LoadPackageParam lp, Class<?> iconClass) {
@@ -88,6 +117,15 @@ final class MonochromeIconTintHooks {
     }
 
     static void refreshLegacyDrawable(View view, boolean force) {
+        if (hasSharedDrawableLoader) {
+            if (!force) return;
+            try {
+                Object current = XposedHelpers.getObjectField(view, "mIcon");
+                if (current != null) XposedHelpers.setObjectField(current, "preloadedIcon", null);
+                XposedHelpers.callMethod(view, "updateDrawable", true);
+            } catch (Throwable error) { log("monochrome shared drawable refresh failed: " + error); }
+            return;
+        }
         if (android.os.Build.VERSION.SDK_INT != 35 || (!force && legacyMasks.containsKey(view))) return;
         // StatusBarIconView#set skips updateDrawable when both descriptors reference the same Icon.
         // Re-enter the native loader so enabling removes vendor rounding and disabling restores it.
@@ -120,6 +158,7 @@ final class MonochromeIconTintHooks {
         var saved = new java.util.HashMap<>(nativeColorable);
         nativeColorable.clear();
         legacyMasks.clear();
+        hasSharedDrawableLoader = false;
         for (var entry : saved.entrySet()) {
             if (hasColorable) XposedHelpers.setBooleanField(entry.getKey(), "mIsIconColorable", entry.getValue());
             updateColor(entry.getKey());
