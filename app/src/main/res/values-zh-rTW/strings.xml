@@ -6,4 +6,5 @@
     <string name="ui_settings_disabled_module_spacing">修復設定已停用模組上下間距</string>
     <string name="ui_block_gms_autofill_ime">阻止 Google 自動填入作為輸入法出現</string>
     <string name="ui_fix_gmail_push">修復 Gmail 通知推播問題</string>
+    <string name="ui_fix_gmail_push_subtitle">首次開啟後請進入 Gmail 下拉重新整理一次</string>
 </resources>

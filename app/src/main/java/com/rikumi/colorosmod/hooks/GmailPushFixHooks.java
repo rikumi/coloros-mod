@@ -3,21 +3,15 @@ package com.rikumi.colorosmod.hooks;
 import static com.rikumi.colorosmod.XposedInit.log;
 import static com.rikumi.colorosmod.XposedInit.readBoolCached;
 
-import android.accounts.Account;
-import android.accounts.AccountManager;
 import android.content.ComponentName;
-import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.SyncRequest;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.os.Binder;
-import android.os.Bundle;
 import android.os.IBinder;
-import android.os.UserHandle;
 import android.service.notification.StatusBarNotification;
 
 import com.rikumi.colorosmod.XposedInit;
@@ -40,30 +34,18 @@ import java.util.function.IntPredicate;
  *   <li>Exempts Gmail jobs (including {@code SyncJobService}) from {@code OplusOSenseRestriction}.</li>
  *   <li>Prevents CN {@code onUidGone} ({@code reason=10020}) notification removal and
  *       {@code com.heytap.mcs} assistant interception for Gmail notifications.</li>
- *   <li>When toggled on, immediately unfreezes Gmail, dispatches a notification state broadcast to
- *       refresh Chime registration, and requests a Gmail sync to upload push registration state.</li>
  * </ol>
  */
 public final class GmailPushFixHooks {
     public static final String KEY = "fix_gmail_push_enabled";
 
     static final String GMAIL_PACKAGE = "com.google.android.gm";
-    static final String GMAIL_SYNC_AUTHORITY = "gmail-ls";
-    static final String GOOGLE_ACCOUNT_TYPE = "com.google";
 
     // NotificationManagerService cancel reason for CN onUidGone process exit.
     static final int CANCEL_REASON_UID_GONE = 10020;
     // OplusHansRestriction.HANS_RESTRICTION_BLOCK_NET: keeps Global-style net check while
     // clearing Activity/Service/Provider/Broadcast/Alarm/Sync/Job/Binder restriction bits.
     static final int HANS_NET_ONLY_FLAG = 256;
-    // Gmail SyncEngine FORCE_SYNC_CLIENT_CONFIGURATION sync_reason.
-    static final int SYNC_REASON_FORCE_CLIENT_CONFIG = 6;
-
-    private static final String ACTION_APP_BLOCK_STATE_CHANGED =
-            "android.app.action.APP_BLOCK_STATE_CHANGED";
-    private static final String EXTRA_BLOCKED_STATE =
-            "android.app.extra.BLOCKED_STATE";
-    private static final long SYNC_FOLLOWUP_DELAY_MS = 3000L;
 
     private static final String APP_STARTUP_MANAGER_CLASS =
             "com.android.server.am.OplusAppStartupManager";
@@ -84,7 +66,7 @@ public final class GmailPushFixHooks {
     private static volatile ClassLoader systemClassLoader;
     private static volatile Boolean lastEnabled;
     private static volatile Object notProxyResultEnum;
-    private static final AtomicBoolean recoveryRunning = new AtomicBoolean(false);
+    private static final AtomicBoolean hansRestoreRunning = new AtomicBoolean(false);
 
     private GmailPushFixHooks() {}
 
@@ -114,10 +96,6 @@ public final class GmailPushFixHooks {
 
     static boolean shouldSuppressMcsForward(boolean enabled, String packageName) {
         return enabled && isTargetPackage(packageName);
-    }
-
-    static boolean shouldTriggerImmediateRecovery(Boolean previousEnabled, boolean currentEnabled) {
-        return Boolean.FALSE.equals(previousEnabled) && currentEnabled;
     }
 
     static List<Object> filterOutGmailUids(List<?> input, IntPredicate isGmailUid) {
@@ -169,10 +147,8 @@ public final class GmailPushFixHooks {
         Boolean previous = lastEnabled;
         if (previous != null && previous == enabled) return;
         lastEnabled = enabled;
-        if (shouldTriggerImmediateRecovery(previous, enabled)) {
-            scheduleImmediateRecovery(true);
-        } else if (previous == null && enabled) {
-            scheduleImmediateRecovery(false);
+        if (enabled) {
+            scheduleHansRestore(Boolean.FALSE.equals(previous));
         }
     }
 
@@ -399,88 +375,28 @@ public final class GmailPushFixHooks {
         }
     }
 
-    private static void scheduleImmediateRecovery(boolean fullRecovery) {
+    private static void scheduleHansRestore(boolean unfreeze) {
         ClassLoader loader = systemClassLoader;
         if (loader == null) return;
-        if (!recoveryRunning.compareAndSet(false, true)) return;
+        if (!hansRestoreRunning.compareAndSet(false, true)) return;
         Thread worker = new Thread(() -> {
+            long ident = Binder.clearCallingIdentity();
             try {
-                runRecoveryOnBackground(loader, fullRecovery);
+                for (int userId : resolveUserIds(loader)) {
+                    int gmailUid = resolveGmailUidForUser(userId);
+                    if (gmailUid >= 0) {
+                        restoreHansStateForGmail(loader, gmailUid, unfreeze);
+                    }
+                }
             } catch (Throwable error) {
-                log("GmailPushFixHooks recovery failed: " + error);
+                log("GmailPushFixHooks Hans restore failed: " + error);
             } finally {
-                recoveryRunning.set(false);
+                Binder.restoreCallingIdentity(ident);
+                hansRestoreRunning.set(false);
             }
-        }, "ColorOSMod-GmailPushRecovery");
+        }, "ColorOSMod-GmailHansRestore");
         worker.setDaemon(true);
         worker.start();
-    }
-
-    private static void runRecoveryOnBackground(ClassLoader loader, boolean fullRecovery) {
-        long ident = Binder.clearCallingIdentity();
-        try {
-            Context context = resolveSystemContext();
-            if (context == null) {
-                log("GmailPushFixHooks recovery skipped: system context unavailable");
-                return;
-            }
-            int[] userIds = resolveUserIds(loader);
-            List<UserAccountTarget> syncTargets = new ArrayList<>();
-
-            for (int userId : userIds) {
-                int gmailUid = resolveGmailUidForUser(userId);
-                if (gmailUid < 0) continue;
-
-                restoreHansStateForGmail(loader, gmailUid, fullRecovery);
-                if (!fullRecovery) continue;
-
-                dispatchNotificationStateBroadcast(context, userId, gmailUid);
-                collectEnabledGmailAccounts(context, userId, syncTargets);
-            }
-
-            if (!fullRecovery || syncTargets.isEmpty()) {
-                if (fullRecovery) {
-                    log("GmailPushFixHooks recovery finished: no auto-sync Gmail accounts found");
-                }
-                return;
-            }
-
-            Object contentService = getContentService();
-            if (contentService == null) {
-                log("GmailPushFixHooks recovery skipped sync: IContentService unavailable");
-                return;
-            }
-
-            // Step 1: trigger initialize sync so Gmail SyncAdapterImpl forces Chime registration.
-            int initRequested = 0;
-            for (UserAccountTarget target : syncTargets) {
-                if (requestGmailSync(contentService, target.account, target.userId, true)) {
-                    initRequested++;
-                }
-            }
-
-            try {
-                Thread.sleep(SYNC_FOLLOWUP_DELAY_MS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-
-            if (!isEnabled()) return;
-
-            // Step 2: trigger expedited manual upload sync with FORCE_SYNC_CLIENT_CONFIGURATION
-            // so BigTop executes a full BTD_SYNC_ITEMS sync carrying REGISTER_PUSH.
-            int configRequested = 0;
-            for (UserAccountTarget target : syncTargets) {
-                if (requestGmailSync(contentService, target.account, target.userId, false)) {
-                    configRequested++;
-                }
-            }
-            log("GmailPushFixHooks immediate recovery completed: accounts=" + syncTargets.size()
-                    + ", initSync=" + initRequested + ", configSync=" + configRequested);
-        } finally {
-            Binder.restoreCallingIdentity(ident);
-        }
     }
 
     private static void restoreHansStateForGmail(ClassLoader loader, int gmailUid, boolean unfreeze) {
@@ -502,126 +418,6 @@ public final class GmailPushFixHooks {
             }
         } catch (Throwable error) {
             log("GmailPushFixHooks restoreHansState failed: " + error);
-        }
-    }
-
-    private static void dispatchNotificationStateBroadcast(Context context, int userId, int gmailUid) {
-        try {
-            boolean notificationsEnabled = isNotificationsEnabledForGmail(gmailUid);
-            if (!notificationsEnabled) {
-                log("GmailPushFixHooks skip APP_BLOCK_STATE_CHANGED for user " + userId
-                        + ": notifications disabled by user");
-                return;
-            }
-            Intent intent = new Intent(ACTION_APP_BLOCK_STATE_CHANGED)
-                    .putExtra(EXTRA_BLOCKED_STATE, false)
-                    .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
-                    .setPackage(GMAIL_PACKAGE);
-            UserHandle userHandle = (UserHandle) XposedHelpers.callStaticMethod(
-                    UserHandle.class, "of", userId);
-            XposedHelpers.callMethod(context, "sendBroadcastAsUser", intent, userHandle, null);
-        } catch (Throwable error) {
-            log("GmailPushFixHooks dispatchNotificationStateBroadcast failed: " + error);
-        }
-    }
-
-    private static boolean isNotificationsEnabledForGmail(int gmailUid) {
-        try {
-            Class<?> sm = Class.forName("android.os.ServiceManager");
-            IBinder binder = (IBinder) XposedHelpers.callStaticMethod(sm, "getService", "notification");
-            if (binder == null) return true;
-            Class<?> stub = Class.forName("android.app.INotificationManager$Stub");
-            Object nm = XposedHelpers.callStaticMethod(stub, "asInterface", binder);
-            if (nm == null) return true;
-            Object enabled = XposedHelpers.callMethod(
-                    nm, "areNotificationsEnabledForPackage", GMAIL_PACKAGE, gmailUid);
-            return !(enabled instanceof Boolean) || (Boolean) enabled;
-        } catch (Throwable ignored) {
-            return true;
-        }
-    }
-
-    private static void collectEnabledGmailAccounts(
-            Context context, int userId, List<UserAccountTarget> out) {
-        try {
-            Object contentService = getContentService();
-            if (contentService == null) return;
-            Object masterObj = XposedHelpers.callMethod(
-                    contentService, "getMasterSyncAutomaticallyAsUser", userId);
-            if (Boolean.FALSE.equals(masterObj)) return;
-
-            Account[] accounts = getGoogleAccountsForUser(context, userId);
-            if (accounts == null || accounts.length == 0) return;
-
-            for (Account account : accounts) {
-                if (account == null) continue;
-                try {
-                    Object autoObj = XposedHelpers.callMethod(
-                            contentService, "getSyncAutomaticallyAsUser",
-                            account, GMAIL_SYNC_AUTHORITY, userId);
-                    if (Boolean.TRUE.equals(autoObj)) {
-                        out.add(new UserAccountTarget(userId, account));
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-        } catch (Throwable error) {
-            log("GmailPushFixHooks collectEnabledGmailAccounts failed for user " + userId + ": " + error);
-        }
-    }
-
-    private static Account[] getGoogleAccountsForUser(Context context, int userId) {
-        try {
-            AccountManager am = AccountManager.get(context);
-            if (am == null) return null;
-            try {
-                UserHandle userHandle = (UserHandle) XposedHelpers.callStaticMethod(
-                        UserHandle.class, "of", userId);
-                Object res = XposedHelpers.callMethod(
-                        am, "getAccountsByTypeAsUser", GOOGLE_ACCOUNT_TYPE, userHandle);
-                if (res instanceof Account[]) return (Account[]) res;
-            } catch (Throwable ignored) {
-            }
-            if (userId == 0) {
-                return am.getAccountsByType(GOOGLE_ACCOUNT_TYPE);
-            }
-        } catch (Throwable error) {
-            log("GmailPushFixHooks getGoogleAccountsForUser failed: " + error);
-        }
-        return null;
-    }
-
-    private static boolean requestGmailSync(
-            Object contentService, Account account, int userId, boolean initializeOnly) {
-        try {
-            Bundle extras = new Bundle();
-            if (initializeOnly) {
-                extras.putBoolean(ContentResolver.SYNC_EXTRAS_INITIALIZE, true);
-            } else {
-                extras.putBoolean(ContentResolver.SYNC_EXTRAS_UPLOAD, true);
-                extras.putInt("sync_reason", SYNC_REASON_FORCE_CLIENT_CONFIG);
-            }
-            SyncRequest request = new SyncRequest.Builder()
-                    .setSyncAdapter(account, GMAIL_SYNC_AUTHORITY)
-                    .syncOnce()
-                    .setManual(true)
-                    .setExpedited(true)
-                    .setIgnoreBackoff(true)
-                    .setExtras(extras)
-                    .build();
-            XposedHelpers.callMethod(contentService, "syncAsUser", request, userId, "android");
-            return true;
-        } catch (Throwable error) {
-            log("GmailPushFixHooks requestGmailSync(init=" + initializeOnly + ") failed: " + error);
-            return false;
-        }
-    }
-
-    private static Object getContentService() {
-        try {
-            return XposedHelpers.callStaticMethod(ContentResolver.class, "getContentService");
-        } catch (Throwable ignored) {
-            return null;
         }
     }
 
@@ -827,15 +623,5 @@ public final class GmailPushFixHooks {
     private static String findStringArg(Object[] args, int index) {
         if (args == null || index < 0 || index >= args.length) return null;
         return args[index] instanceof String ? (String) args[index] : null;
-    }
-
-    private static final class UserAccountTarget {
-        final int userId;
-        final Account account;
-
-        UserAccountTarget(int userId, Account account) {
-            this.userId = userId;
-            this.account = account;
-        }
     }
 }
