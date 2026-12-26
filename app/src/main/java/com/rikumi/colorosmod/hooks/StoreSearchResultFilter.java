@@ -14,16 +14,33 @@ final class StoreSearchResultFilter {
             "CombinationCardDto"
     );
 
-    // CardTemplateType: search banner/carousel/commercialization templates.
+    // CardTemplateType: search banner/carousel/commercialization and download-recommend templates.
     private static final Set<Integer> AD_CARD_CODES = Set.of(
             122,   // LIST_BANNERN
             165,   // APP_BANNER
+            182,   // DOWNLOAD_RECOMMEND_APP_SCROLL_CARD ("大家还安装了" horizontal scroll card)
             471,   // SEARCH_COMMERCIALIZATION_3SMALL_IMAGE
             472,   // TNTERACT_BANNER_CARD
             473,   // MULTIGRAPH_BANNER
+            7064,  // Wide-screen/tablet dynamically inserted download-recommend card
             40015, // TNTERACT_BANNER_THREE_IMAGE_CARD
             40017, // SEARCH_COMMERCIALIZATION_3_TEXT
             40075  // LIST_TIME_BANNNER_CARD (search top ad carousel)
+    );
+
+    // CardDto fields used by DownRecommendCardProcessor / DetailBackRecommendCardProcessor / d64
+    // to fetch and expand post-install ("大家还安装了") or detail-back recommendation cards.
+    private static final Set<String> CARD_CONTEXT_REC_FIELDS = Set.of(
+            "appContextPath",
+            "contextPath",
+            "detailBackRecommendPath"
+    );
+
+    // CardDto.ext keys (CardApiConstants) that trigger post-install recommendations.
+    private static final Set<String> CARD_CONTEXT_REC_EXT_KEYS = Set.of(
+            "key_download_recommend_url",
+            "c_download_need_recommend",
+            "key_show_download_recommend_app_id"
     );
 
     // cx9 label ids that render R.string.label_ad ("广告" / "Ad").
@@ -98,6 +115,12 @@ final class StoreSearchResultFilter {
         if (code != null && AD_CARD_CODES.contains(code)) return true;
         Integer origCode = intField(card, "origCode");
         if (origCode != null && AD_CARD_CODES.contains(origCode)) return true;
+        Object ext = fieldValue(card, "ext");
+        if (ext instanceof Map<?, ?> map) {
+            Object related = map.get("c_related");
+            if (related instanceof Number n && n.intValue() == 1) return true;
+            if (Boolean.TRUE.equals(map.get("key_is_recommend_child_card"))) return true;
+        }
         return false;
     }
 
@@ -164,7 +187,22 @@ final class StoreSearchResultFilter {
                 if (Modifier.isStatic(field.getModifiers())) continue;
                 field.setAccessible(true);
                 Object value = field.get(original), next = value;
-                if (value != null && isResourceHolder(value)) {
+                if (value != null && CARD_CONTEXT_REC_FIELDS.contains(field.getName())) {
+                    next = null;
+                } else if ("ext".equals(field.getName()) && value instanceof Map<?, ?> extMap) {
+                    boolean hasRecKey = false;
+                    for (String key : CARD_CONTEXT_REC_EXT_KEYS) {
+                        if (extMap.containsKey(key)) {
+                            hasRecKey = true;
+                            break;
+                        }
+                    }
+                    if (hasRecKey) {
+                        HashMap<Object, Object> cleanedExt = new HashMap<>(extMap);
+                        for (String key : CARD_CONTEXT_REC_EXT_KEYS) cleanedExt.remove(key);
+                        next = cleanedExt;
+                    }
+                } else if (value != null && isResourceHolder(value)) {
                     if (isAdResource(value)) return null;
                     next = kind(value, "ResourceDto") ? cleanResource(value) : cleanWrappedResource(value);
                 } else if (value != null && kind(value, "CardDto")) {
