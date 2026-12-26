@@ -5,5 +5,9 @@
     <string name="ui_settings_disabled_module_spacing">Fix spacing for disabled Settings modules</string>
     <string name="ui_block_gms_autofill_ime">Block Google Autofill as input method</string>
     <string name="ui_fix_gmail_push">Fix Gmail push notifications</string>
-    <string name="ui_fix_gmail_push_subtitle">After enabling for the first time, open Gmail and pull down to refresh once</string>
+    <string name="ui_gmail_fallback_sync">Fallback sync for Gmail</string>
+    <string name="ui_gmail_fallback_sync_15m">Every 15 minutes</string>
+    <string name="ui_gmail_fallback_sync_30m">Every 30 minutes</string>
+    <string name="ui_gmail_fallback_sync_60m">Every hour</string>
+    <string name="ui_gmail_fallback_sync_off">Off</string>
 </resources>

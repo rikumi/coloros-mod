@@ -239,6 +239,7 @@ internal data class SwitchItem(
     val sliderUnitRes: Int = 0,
     val masterManaged: Boolean = true,
     val masterEnableAllowed: Boolean = true,
+    val masterEnableCnOnly: Boolean = false,
     val defaultEnabled: Boolean = false,
     val sliderFollowsSystem: Boolean = false,
 ) : SettingsItem
@@ -273,11 +274,19 @@ internal data class SelectItem(
     val valueKey: String? = null,
     val dynamicOptions: ((Context) -> List<String>)? = null,
     val masterManaged: Boolean = false,
+    val masterEnableAllowed: Boolean = true,
+    val masterEnableCnOnly: Boolean = false,
     val masterEnabledValue: Int = 1,
     val optionValues: List<Int>? = null,
     // 禁止擅自添加副标题；仅允许开发者明确确认，并以具名参数传入。
     val developerConfirmedSubtitle: Int? = null,
 ) : SettingsItem
+
+internal fun SettingsItem.allowsMasterEnable(cnRegion: Boolean): Boolean = when (this) {
+    is SwitchItem -> masterEnableAllowed && (!masterEnableCnOnly || cnRegion)
+    is SelectItem -> masterEnableAllowed && (!masterEnableCnOnly || cnRegion)
+    else -> true
+}
 
 private val DESKTOP: List<SettingsItem> = listOf(
     GroupTitleItem(R.string.ui_desktop_layout),
@@ -512,7 +521,27 @@ private val PURIFICATION: List<SettingsItem> = listOf(
     SwitchItem(
         com.rikumi.colorosmod.hooks.GmailPushFixHooks.KEY,
         R.string.ui_fix_gmail_push,
-        developerConfirmedSubtitle = R.string.ui_fix_gmail_push_subtitle,
+        masterEnableCnOnly = true,
+    ),
+    SelectItem(
+        com.rikumi.colorosmod.hooks.GmailPushFixHooks.KEY_FALLBACK_SYNC_MINUTES,
+        R.string.ui_gmail_fallback_sync,
+        listOf(
+            R.string.ui_gmail_fallback_sync_15m,
+            R.string.ui_gmail_fallback_sync_30m,
+            R.string.ui_gmail_fallback_sync_60m,
+            R.string.ui_gmail_fallback_sync_off,
+        ),
+        defaultValue = com.rikumi.colorosmod.hooks.GmailPushFixHooks.FALLBACK_SYNC_OFF,
+        masterManaged = true,
+        masterEnableCnOnly = true,
+        masterEnabledValue = com.rikumi.colorosmod.hooks.GmailPushFixHooks.FALLBACK_SYNC_15M,
+        optionValues = listOf(
+            com.rikumi.colorosmod.hooks.GmailPushFixHooks.FALLBACK_SYNC_15M,
+            com.rikumi.colorosmod.hooks.GmailPushFixHooks.FALLBACK_SYNC_30M,
+            com.rikumi.colorosmod.hooks.GmailPushFixHooks.FALLBACK_SYNC_60M,
+            com.rikumi.colorosmod.hooks.GmailPushFixHooks.FALLBACK_SYNC_OFF,
+        ),
     ),
     GroupTitleItem(R.string.store_group),
     SwitchItem("store_block_splash", R.string.store_block_splash),
@@ -776,6 +805,10 @@ fun SettingsScreen(resumeRequest: Int = 0) {
     var version by remember { mutableStateOf(0) }
     val cardStyle = prefs.getInt("about_device_card_style", 0)
     val bannerCache = remember(cardStyle) { HomeBannerCache() }
+    var cnRegion by remember { mutableStateOf(isCnRegionFast()) }
+    LaunchedEffect(Unit) {
+        cnRegion = withContext(Dispatchers.IO) { isCnRegion() }
+    }
     LaunchedEffect(bannerCache) {
         bannerCache.info = withContext(Dispatchers.IO) {
             val properties = runRoot("getprop").orEmpty().lineSequence().mapNotNull { line ->
@@ -808,10 +841,11 @@ fun SettingsScreen(resumeRequest: Int = 0) {
             delay(MASTER_TOGGLE_ANIM_MS)
             // 动画结束后再真正写入设置; IO 线程执行, 避免阻塞 UI。
                 withContext(Dispatchers.IO) {
+                    val isCn = isCnRegion()
                     items.forEach { item ->
                     when (item) {
                         is SwitchItem -> {
-                            if (target && !item.masterEnableAllowed) return@forEach
+                            if (target && !item.allowsMasterEnable(isCn)) return@forEach
                             if (item.rootBacked) {
                                 applySystemSetting(item.key, target, if (target) item.sliderDefault else 0)
                             } else {
@@ -839,7 +873,10 @@ fun SettingsScreen(resumeRequest: Int = 0) {
                             if (target) deleteEmptyMediaFolder(item.folderName)
                             else createMediaFolder(item.folderName)
                         }
-                        is SelectItem -> setInt(ctx, item.key, if (target) item.masterEnabledValue else 0)
+                        is SelectItem -> {
+                            if (target && !item.allowsMasterEnable(isCn)) return@forEach
+                            setInt(ctx, item.key, if (target) item.masterEnabledValue else 0)
+                        }
                         else -> Unit
                     }
                 }
@@ -908,6 +945,7 @@ fun SettingsScreen(resumeRequest: Int = 0) {
                             prefs = prefs,
                             version = version,
                             masterOverride = masterOverride,
+                            cnRegion = cnRegion,
                             onMasterChange = onMasterChange,
                             onItemChanged = { version++ },
                             navigate = navigate,
@@ -938,6 +976,7 @@ fun SettingsScreen(resumeRequest: Int = 0) {
                     prefs = prefs,
                     version = version,
                     masterOverride = masterOverride,
+                    cnRegion = cnRegion,
                     onMasterChange = onMasterChange,
                     onItemChanged = { version++ },
                     navigate = navigate,
@@ -955,6 +994,7 @@ private fun DetailPane(
     prefs: SharedPreferences,
     version: Int,
     masterOverride: MasterOverride?,
+    cnRegion: Boolean,
     onMasterChange: (String?, Boolean) -> Unit,
     onItemChanged: () -> Unit,
     navigate: (String?) -> Unit,
@@ -984,6 +1024,7 @@ private fun DetailPane(
                 ctx = ctx,
                 version = version,
                 overrideValue = override,
+                cnRegion = cnRegion,
                 masterChecked = override ?: anyEnabled,
                 onMasterChange = { onMasterChange(category.id, it) },
                 onItemChanged = onItemChanged,
@@ -1123,6 +1164,7 @@ private fun CategoryScreen(
     ctx: Context,
     version: Int,
     overrideValue: Boolean?,
+    cnRegion: Boolean,
     masterChecked: Boolean,
     onMasterChange: (Boolean) -> Unit,
     onItemChanged: () -> Unit,
@@ -1254,6 +1296,7 @@ private fun CategoryScreen(
                         ctx = ctx,
                         version = version,
                         overrideValue = overrideValue,
+                        cnRegion = cnRegion,
                         onItemChanged = onItemChanged,
                         onOpenNavigationApps = onOpenNavigationApps,
                         onOpenFontApps = onOpenFontApps,
@@ -1327,15 +1370,39 @@ private fun romVersion(): String? {
     return null
 }
 
-// 系统属性只能通过 getprop 读, 故统一走 root shell(本文件的取值都在 IO 线程完成)。
+@Volatile
+private var cachedCnRegion: Boolean? = null
+
+private fun readSystemProperty(key: String): String? = runCatching {
+    val cls = Class.forName("android.os.SystemProperties")
+    val value = cls.getMethod("get", String::class.java, String::class.java)
+        .invoke(null, key, "") as? String
+    value?.trim()?.takeIf { it.isNotEmpty() }
+}.getOrNull()
+
+// 优先通过 SystemProperties 无阻塞读取, 不可用时再走 root shell(调用方位于 IO 线程)。
 private fun getProp(key: String): String? =
-    runRoot("getprop $key")?.trim()?.takeIf { it.isNotEmpty() }
+    readSystemProperty(key) ?: runRoot("getprop $key")?.trim()?.takeIf { it.isNotEmpty() }
+
+private fun isCnRegionFast(): Boolean {
+    cachedCnRegion?.let { return it }
+    val region = readSystemProperty("persist.sys.oplus.region")
+    if (region != null) return region.equals("CN", ignoreCase = true)
+    val ota = readSystemProperty("persist.sys.oplus.ota_ver_display")
+    return ota == null || ota.contains("CN01", ignoreCase = true)
+}
 
 private fun isCnRegion(): Boolean {
+    cachedCnRegion?.let { return it }
     val region = getProp("persist.sys.oplus.region")
-    if (region != null) return region.equals("CN", ignoreCase = true)
-    val ota = getProp("persist.sys.oplus.ota_ver_display")
-    return ota == null || ota.contains("CN01", ignoreCase = true)
+    val resolved = if (region != null) {
+        region.equals("CN", ignoreCase = true)
+    } else {
+        val ota = getProp("persist.sys.oplus.ota_ver_display")
+        ota == null || ota.contains("CN01", ignoreCase = true)
+    }
+    cachedCnRegion = resolved
+    return resolved
 }
 
 private fun systemName(): String? = when {

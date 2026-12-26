@@ -551,6 +551,7 @@ internal fun SettingsGroup(
     ctx: Context,
     version: Int = 0,
     overrideValue: Boolean? = null,
+    cnRegion: Boolean = true,
     onItemChanged: () -> Unit = {},
     onOpenNavigationApps: () -> Unit = {},
     onOpenFontApps: () -> Unit = {},
@@ -565,7 +566,7 @@ internal fun SettingsGroup(
                 when (item) {
                     is SwitchItem -> {
                         SettingsSwitchRow(item = item, prefs = prefs, ctx = ctx, version = version,
-                            overrideValue = overrideValue.takeUnless { it == true && !item.masterEnableAllowed },
+                            overrideValue = overrideValue.takeUnless { it == true && !item.allowsMasterEnable(cnRegion) },
                             onItemChanged = onItemChanged)
                     }
                     is FolderBlockItem -> SettingsFolderBlockRow(item = item, prefs = prefs, ctx = ctx, version = version, overrideValue = overrideValue, onItemChanged = onItemChanged)

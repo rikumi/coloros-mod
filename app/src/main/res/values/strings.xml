@@ -6,5 +6,9 @@
     <string name="ui_settings_disabled_module_spacing">修复设置已停用模块上下间距</string>
     <string name="ui_block_gms_autofill_ime">阻止 Google 自动填充作为输入法出现</string>
     <string name="ui_fix_gmail_push">修复 Gmail 通知推送问题</string>
-    <string name="ui_fix_gmail_push_subtitle">首次开启后请进入 Gmail 下拉刷新一次</string>
+    <string name="ui_gmail_fallback_sync">为 Gmail 执行兜底同步</string>
+    <string name="ui_gmail_fallback_sync_15m">每 15 分钟</string>
+    <string name="ui_gmail_fallback_sync_30m">每 30 分钟</string>
+    <string name="ui_gmail_fallback_sync_60m">每小时</string>
+    <string name="ui_gmail_fallback_sync_off">关闭</string>
 </resources>
