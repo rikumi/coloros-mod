@@ -1293,6 +1293,11 @@ public final class LauncherHooks {
 
     static void openHideAppsFolder(android.content.Context ctx) {
         try {
+            if (!readBool(KEY_HIDE_APPS_NOVERIFY_ENABLED, false)
+                    && launchHideAppsVerifyActivity(ctx)) {
+                log("pinch-out -> launch safecenter hide apps verification");
+                return;
+            }
             Class<?> mgr = XposedHelpers.findClassIfExists(
                     "com.android.launcher.filter.DeepProtectedAppsManager", ctx.getClassLoader());
             if (mgr == null) {
@@ -1332,6 +1337,30 @@ public final class LauncherHooks {
         } catch (Throwable t) {
             log("openHideAppsFolder error: " + t);
         }
+    }
+
+    static boolean launchHideAppsVerifyActivity(android.content.Context ctx) {
+        if (ctx == null) return false;
+        PackageManager pm = ctx.getPackageManager();
+        String[] activities = {
+                "com.oplus.safecenter.privacy.view.space.AppHideLauncherActivity",
+                "com.oplus.safecenter.privacy.view.space.AppHideNewCheckActivity",
+        };
+        for (String activity : activities) {
+            try {
+                Intent intent = new Intent();
+                intent.setComponent(new android.content.ComponentName("com.oplus.safecenter", activity));
+                if (!(ctx instanceof android.app.Activity)) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                }
+                if (pm != null && pm.resolveActivity(intent, 0) == null) continue;
+                ctx.startActivity(intent);
+                return true;
+            } catch (Throwable t) {
+                log("launchHideAppsVerifyActivity failed for " + activity + ": " + t);
+            }
+        }
+        return false;
     }
 
     static boolean isLauncherInNormalState(android.content.Context ctx) {
