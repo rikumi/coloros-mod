@@ -108,9 +108,11 @@ public final class StatusBarLyricHooks {
 
     private static final Set<Class<?>> sVisibilityHooked = new HashSet<>();
 
-    // ---- 下拉通知栏/控制中心时隐藏歌词: 复用 QsHooks#hookQsTopMargin 同一个展开进度回调 ----
+    // ---- 下拉通知栏/控制中心与锁屏时隐藏歌词 ----
 
     private static boolean sPanelExpanded = false;
+    private static boolean sKeyguardShowing = false;
+    private static boolean sKeyguardStateHooked = false;
 
     private static boolean sNumberModeOn = false;
 
@@ -234,11 +236,86 @@ public final class StatusBarLyricHooks {
         }
     }
 
+    private static void hookKeyguardState(final XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    "com.android.systemui.statusbar.policy.KeyguardStateControllerImpl",
+                    lpparam.classLoader, "notifyKeyguardState",
+                    boolean.class, boolean.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                sKeyguardStateHooked = true;
+                                boolean showing = Boolean.TRUE.equals(param.args[0]);
+                                boolean occluded = Boolean.TRUE.equals(param.args[1]);
+                                setKeyguardShowing(showing && !occluded);
+                            } catch (Throwable t) {
+                                log("statusbar_lyric keyguard state apply fail: " + t);
+                            }
+                        }
+                    });
+            log("HOOK OK KeyguardStateControllerImpl#notifyKeyguardState (statusbar_lyric)");
+        } catch (Throwable t) {
+            log("HOOK FAIL KeyguardStateControllerImpl#notifyKeyguardState (statusbar_lyric) :: "
+                    + Log.getStackTraceString(t));
+        }
+        try {
+            Class<?> stateController = XposedHelpers.findClassIfExists(
+                    "com.android.systemui.statusbar.StatusBarStateControllerImpl",
+                    lpparam.classLoader);
+            if (stateController != null) {
+                com.rikumi.colorosmod.xposed.XposedBridge.hookAllMethods(
+                        stateController, "setState", new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                try {
+                                    if (param.hasThrowable() || param.args.length == 0
+                                            || !(param.args[0] instanceof Integer)) return;
+                                    sKeyguardStateHooked = true;
+                                    int state = (Integer) param.args[0];
+                                    // StatusBarState: SHADE=0, KEYGUARD=1, SHADE_LOCKED=2
+                                    setKeyguardShowing(state == 1 || state == 2);
+                                } catch (Throwable t) {
+                                    log("statusbar_lyric statusbar state apply fail: " + t);
+                                }
+                            }
+                        });
+                log("HOOK OK StatusBarStateControllerImpl#setState (statusbar_lyric)");
+            }
+        } catch (Throwable t) {
+            log("HOOK FAIL StatusBarStateControllerImpl#setState (statusbar_lyric) :: "
+                    + Log.getStackTraceString(t));
+        }
+    }
+
+    private static boolean isKeyguardLockedFallback(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            android.app.KeyguardManager km = (android.app.KeyguardManager)
+                    ctx.getSystemService(Context.KEYGUARD_SERVICE);
+            return km != null && km.isKeyguardLocked();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean shouldHideLyricInCurrentState(View container) {
+        return sPanelExpanded
+                || (sKeyguardShowing && !FluidCloudLyricHooks.isHosting(container));
+    }
+
     private static void setPanelExpanded(boolean expanded) {
         if (expanded == sPanelExpanded) return;
         sPanelExpanded = expanded;
         runOnMain(() -> FluidCloudLyricGeometry.setPanelExpanded(expanded));
-        runOnMain(() -> setLyricHiddenForPanel(expanded));
+        runOnMain(StatusBarLyricHooks::syncLyricVisibilityForState);
+    }
+
+    private static void setKeyguardShowing(boolean showing) {
+        if (showing == sKeyguardShowing) return;
+        sKeyguardShowing = showing;
+        runOnMain(StatusBarLyricHooks::syncLyricVisibilityForState);
     }
 
     public static void hookStatusBarLyric(final XC_LoadPackage.LoadPackageParam lpparam) {
@@ -247,25 +324,31 @@ public final class StatusBarLyricHooks {
 
         hookStatusBarView(lpparam);
         hookQsExpansion(lpparam);
+        hookKeyguardState(lpparam);
         startThirdPartyOverlayMonitor();
     }
 
     public static Object captureHotReloadHost() {
-        return new Object[] { sStatusBarRoot, Boolean.valueOf(sPanelExpanded) };
+        return new Object[] { sStatusBarRoot, Boolean.valueOf(sPanelExpanded), Boolean.valueOf(sKeyguardShowing) };
     }
 
     public static void restoreHotReloadHost(Object host) {
         final FrameLayout root;
         final boolean panelExpanded;
+        final boolean keyguardShowing;
         if (host instanceof FrameLayout) {
             // Compatibility with state saved by an older generation.
             root = (FrameLayout) host;
             panelExpanded = false;
+            keyguardShowing = isKeyguardLockedFallback(root.getContext());
         } else if (host instanceof Object[]) {
             Object[] state = (Object[]) host;
             if (state.length < 1 || !(state[0] instanceof FrameLayout)) return;
             root = (FrameLayout) state[0];
             panelExpanded = state.length > 1 && Boolean.TRUE.equals(state[1]);
+            keyguardShowing = state.length > 2
+                    ? Boolean.TRUE.equals(state[2])
+                    : isKeyguardLockedFallback(root.getContext());
         } else {
             return;
         }
@@ -274,8 +357,9 @@ public final class StatusBarLyricHooks {
                 try {
                     if (!root.isAttachedToWindow()) return;
                     sPanelExpanded = panelExpanded;
+                    sKeyguardShowing = keyguardShowing;
                     attachLyricView(root);
-                    setLyricHiddenForPanel(panelExpanded);
+                    syncLyricVisibilityForState();
                     initMediaListener(root.getContext());
                 } catch (Throwable t) {
                     log("statusbar_lyric restore failed: " + t);
@@ -510,6 +594,8 @@ public final class StatusBarLyricHooks {
         sHideViews = null;
         sHideOrigVisibility = null;
         sVisibilityHooked.clear();
+        sKeyguardShowing = false;
+        sKeyguardStateHooked = false;
         sOplusWindowManager = null;
         sMainHandler = null;
     }
@@ -892,6 +978,9 @@ public final class StatusBarLyricHooks {
         sLyricView = container;
         sHideViews = collectHideViews(root);
         sHiddenByUs = false;
+        if (!sKeyguardStateHooked) {
+            sKeyguardShowing = isKeyguardLockedFallback(root.getContext());
+        }
         // 时钟会被系统动态显示/隐藏, 必须拦住 setVisibility, 否则歌词旁会冒出时钟。
         hookClockVisibility(clock);
         if (sMainHandler == null) sMainHandler = new Handler(Looper.getMainLooper());
@@ -903,10 +992,15 @@ public final class StatusBarLyricHooks {
                 TypedValue.COMPLEX_UNIT_DIP, dp, ctx.getResources().getDisplayMetrics());
     }
 
-    private static void setLyricHiddenForPanel(boolean hidden) {
+    private static void syncLyricVisibilityForState() {
         FrameLayout container = sLyricView;
         if (container == null) return;
+        boolean hidden = shouldHideLyricInCurrentState(container);
         if (hidden) {
+            if (sKeyguardShowing && !FluidCloudLyricHooks.isHosting(container)) {
+                setNotificationNumberMode(false);
+                setHiddenForLyric(false);
+            }
             if (container.getVisibility() == View.GONE) return;
             cancelSwitchAnimator();
             cancelScrollAnimator();
@@ -915,7 +1009,11 @@ public final class StatusBarLyricHooks {
         } else {
             if (container.getVisibility() == View.VISIBLE) return;
             CharSequence text = sCurrentText;
-            if (text == null) return; // 没有歌词可显示, 交给 tick 的下一次 showLyric。
+            if (text == null || !lyricsEnabled()) return; // 没有歌词可显示, 交给 tick 的下一次 showLyric。
+            setHiddenForLyric(true);
+            setNotificationNumberMode(!FluidCloudLyricHooks.isHosting(container)
+                    && !FluidCloudLyricHooks.enabled());
+            syncLyricTextColor();
             container.setVisibility(View.VISIBLE);
             startSinglePassScroll(sOutgoingView, text);
         }
@@ -1068,7 +1166,8 @@ public final class StatusBarLyricHooks {
             }
         }
         if (changed && sOutgoingView != null && sLyricView != null
-                && sLyricView.getVisibility() == View.VISIBLE && sSwitchAnimator == null && !sPanelExpanded)
+                && sLyricView.getVisibility() == View.VISIBLE && sSwitchAnimator == null
+                && !shouldHideLyricInCurrentState(sLyricView))
             startSinglePassScroll(sOutgoingView, sCurrentText);
     }
 
@@ -1521,6 +1620,9 @@ public final class StatusBarLyricHooks {
                     } else {
                         final CharSequence t2 = text;
                         runOnMain(() -> {
+                            if (!sKeyguardStateHooked && sStatusBarRoot != null) {
+                                sKeyguardShowing = isKeyguardLockedFallback(sStatusBarRoot.getContext());
+                            }
                             boolean wasCloud = sLyricView != null && sLyricView.getLayoutParams()
                                     instanceof FrameLayout.LayoutParams;
                             if (FluidCloudLyricHooks.show(sStatusBarRoot, sLyricView, sPanelExpanded)) {
@@ -1542,6 +1644,10 @@ public final class StatusBarLyricHooks {
                             }
                             // clear() has restored the same lyric view to its status-bar host.
                             if (wasCloud) sLyricMaxWidthPx = 0;
+                            if (sKeyguardShowing) {
+                                showLyric(t2);
+                                return;
+                            }
                             if (sLyricView != null && sLyricView.getParent() instanceof View) {
                                 updateLyricWidth(sStatusBarRoot, (View) sLyricView.getParent(), sLyricView);
                             }
@@ -1700,20 +1806,29 @@ public final class StatusBarLyricHooks {
         if (sCurrentText != null && TextUtils.equals(sCurrentText, text)) return;
         sCurrentText = text;
 
-        setHiddenForLyric(true);
-        setNotificationNumberMode(!FluidCloudLyricHooks.isHosting(container)
-                && !FluidCloudLyricHooks.enabled());
-
-        // 下拉通知栏期间: 只把当前这句更新到视图上, 容器保持隐藏, 等收起时再显示。
-        if (sPanelExpanded) {
+        // 下拉通知栏或锁屏期间: 只把当前这句更新到视图上, 容器保持隐藏, 等收起/解锁时再显示。
+        if (shouldHideLyricInCurrentState(container)) {
+            if (sKeyguardShowing && !FluidCloudLyricHooks.isHosting(container)) {
+                setNotificationNumberMode(false);
+                setHiddenForLyric(false);
+            } else {
+                setHiddenForLyric(true);
+                setNotificationNumberMode(!FluidCloudLyricHooks.isHosting(container)
+                        && !FluidCloudLyricHooks.enabled());
+            }
             cancelSwitchAnimator();
             cancelScrollAnimator();
+            container.setVisibility(View.GONE);
             resetTv(incoming);
             applyTextWidth(outgoing, text);
             outgoing.setText(text);
             resetTvTransform(outgoing);
             return;
         }
+
+        setHiddenForLyric(true);
+        setNotificationNumberMode(!FluidCloudLyricHooks.isHosting(container)
+                && !FluidCloudLyricHooks.enabled());
 
         // 首次显示(容器还不可见): 不做切换动画, 直接放上。
         boolean firstShow = container.getVisibility() != View.VISIBLE;
@@ -1880,7 +1995,7 @@ public final class StatusBarLyricHooks {
         if (container == null || tv == null) return;
         if (container.getVisibility() != View.VISIBLE) return;
         if (sSwitchAnimator != null) return; // 正在换行, 交给切换结束后的 startSinglePassScroll
-        if (sPanelExpanded) return;          // 下拉期间不滚
+        if (shouldHideLyricInCurrentState(container)) return; // 下拉或锁屏期间不滚
         CharSequence text = sCurrentText;
         if (text == null) return;
 
