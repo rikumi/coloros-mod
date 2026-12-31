@@ -621,6 +621,14 @@ public class XposedInit extends XposedModule {
                 boolean observerReady = registerSettingsObserverOnWorker();
                 if (sRemotePrefsLoaded && !sSnapshot.isEmpty()) {
                     publishSnapshot(sSnapshot);
+                    // Also reconcile against SettingsProvider once in case RemotePreferences
+                    // holds a stale snapshot from before the latest settings edit.
+                    if (sSyncActive && !sProviderInaccessible && ensureAppContext()) {
+                        java.util.Map<String, Integer> fresh = fetchProviderSettings();
+                        if (fresh != null && !fresh.equals(sSnapshot)) {
+                            publishSnapshot(fresh);
+                        }
+                    }
                     if (sSyncActive && !observerReady && !sProviderInaccessible) {
                         scheduleObserverRetry();
                     }
@@ -793,7 +801,7 @@ public class XposedInit extends XposedModule {
             LauncherHooks.onSettingsSnapshotPublished(all);
         }
         if ("com.heytap.market".equals(sHookedPackageName) || "com.heytap.market".equals(sProcessName)) {
-            StorePurificationHooks.onSettingsSnapshotPublished();
+            StorePurificationHooks.onSettingsSnapshotUpdated();
         }
         if ("com.android.systemui".equals(sHookedPackageName)) {
             com.rikumi.colorosmod.hooks.FingerprintRingHooks.refresh();
@@ -905,7 +913,7 @@ public class XposedInit extends XposedModule {
     }
 
     // 一次性取回全部设置; 优先查 SettingsProvider(模块存活时最新), 不可达时回落 RemotePreferences。
-    private static java.util.Map<String, Integer> fetchAllSettings() {
+    private static java.util.Map<String, Integer> fetchProviderSettings() {
         try {
             if (ensureAppContext()) {
                 ContentResolver cr = sAppContext.getContentResolver();
@@ -927,6 +935,12 @@ public class XposedInit extends XposedModule {
             }
         } catch (Throwable ignored) {
         }
+        return null;
+    }
+
+    private static java.util.Map<String, Integer> fetchAllSettings() {
+        java.util.Map<String, Integer> fromProvider = fetchProviderSettings();
+        if (fromProvider != null) return fromProvider;
         return readRemoteSnapshot(sRemotePrefs);
     }
 
@@ -1430,6 +1444,7 @@ public class XposedInit extends XposedModule {
 
         String packageName = param.getPackageName();
         if ("com.heytap.market".equals(packageName)) {
+            sHookedPackageName = packageName;
             XC_LoadPackage.LoadPackageParam lpparam = new XC_LoadPackage.LoadPackageParam();
             lpparam.packageName = packageName;
             lpparam.processName = sProcessName;
@@ -1650,6 +1665,19 @@ public class XposedInit extends XposedModule {
             com.rikumi.colorosmod.hooks.QqNativeTabletLayoutHooks.hook(lpparam.classLoader, this);
             // system_server: 同步缩小悬浮小窗顶部控制栏、系统上报高度与触摸区。
             SystemServerHooks.hookCompactFlexibleCaptionBar(lpparam);
+        }
+        // If settings were already published before hooks were installed (e.g. during onModuleLoaded
+        // via RemotePreferences when sHookedPackageName was still empty), re-dispatch once now so
+        // every newly installed scope receives its initial snapshot.
+        final java.util.Map<String, Integer> loadedSnapshot = sSnapshot;
+        final android.os.Handler worker = sWorkerHandler;
+        if (sSettingsLoaded && !loadedSnapshot.isEmpty() && worker != null && sSyncActive) {
+            worker.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (sSyncActive) publishSnapshot(sSnapshot);
+                }
+            });
         }
 
     }

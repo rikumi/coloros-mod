@@ -2008,18 +2008,33 @@ internal fun createMediaFolder(folderName: String) {
             "chmod 0771 /data/media/0/$folderName 2>/dev/null")
 }
 
+private val scopeRestartPending = AtomicBoolean(false)
+
 private fun restartScope(ctx: Context) {
-    runCatching {
-        Runtime.getRuntime().exec("su").also { p ->
-            val os = DataOutputStream(p.outputStream)
-            os.writeBytes("for pid in \$(pidof com.android.systemui) \$(pidof com.android.launcher); do kill \$pid 2>/dev/null; done\n")
-            os.writeBytes("exit\n")
-            os.flush()
-            p.waitFor()
+    if (!scopeRestartPending.compareAndSet(false, true)) return
+    val app = ctx.applicationContext
+    val handler = Handler(app.mainLooper)
+    RemoteSettingsSync.scheduleSync(app)
+    Thread({
+        try {
+            val cmd = "for pid in \$(pidof com.android.launcher); do kill \$pid 2>/dev/null; done; " +
+                "sleep 0.3; " +
+                "for pid in \$(pidof com.android.systemui); do kill \$pid 2>/dev/null; done"
+            val process = ProcessBuilder("su", "-c", cmd).start()
+            val finished = process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroy()
+                throw IllegalStateException("Scope restart timed out")
+            }
+            check(process.exitValue() == 0) { "Scope restart exited with ${process.exitValue()}" }
+        } catch (_: Throwable) {
+            handler.post {
+                android.widget.Toast.makeText(app, app.getString(R.string.ui_root_denied), android.widget.Toast.LENGTH_SHORT).show()
+            }
+        } finally {
+            scopeRestartPending.set(false)
         }
-    }.onFailure {
-        android.widget.Toast.makeText(ctx, ctx.getString(R.string.ui_root_denied), android.widget.Toast.LENGTH_SHORT).show()
-    }
+    }, "ColorOSMod-RestartScope").start()
 }
 
 private val zygoteRestartPending = AtomicBoolean(false)
