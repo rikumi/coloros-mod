@@ -36,6 +36,7 @@ public final class StorePurificationHooks {
     private static boolean attachHooked;
     private static volatile boolean initialSettingsAwaited;
     private static volatile boolean tabsServedBeforeSettingsLoaded;
+    private static volatile int lastAppliedTabMask = -1;
     private static WeakReference<Activity> mainTabActivity = new WeakReference<>(null);
     private static final java.util.Set<Method> navigationMethods = new java.util.HashSet<>();
 
@@ -68,6 +69,27 @@ public final class StorePurificationHooks {
                 current.recreate();
             } catch (Throwable t) {
                 log("Store recreate after settings load: " + t);
+            }
+        });
+    }
+
+    public static void onSettingsSnapshotUpdated() {
+        boolean handledByInitialLoad = tabsServedBeforeSettingsLoaded;
+        onSettingsSnapshotPublished();
+        if (handledByInitialLoad) return;
+        int applied = lastAppliedTabMask;
+        int current = currentTabMask();
+        if (applied == -1 || applied == current) return;
+        lastAppliedTabMask = current;
+        Activity target = mainTabActivity.get();
+        if (target == null) return;
+        new Handler(Looper.getMainLooper()).post(() -> {
+            Activity activity = mainTabActivity.get();
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+            try {
+                activity.recreate();
+            } catch (Throwable t) {
+                log("Store recreate after settings change: " + t);
             }
         });
     }
@@ -172,20 +194,7 @@ public final class StorePurificationHooks {
             ensureSettingsReadyForTabs();
         }, "android.view.View", "android.os.Bundle");
 
-        hook(cl, PAGE + "struct.TabDataPresenter", "ރ", false, p -> {
-            ensureSettingsReadyForTabs();
-            if (tabsFiltered()) p.setResult(filterTabs(p.getResult()));
-        });
-        hook(cl, PAGE + "struct.TabDataPresenter", "ނ", false, p -> installNavigation(p.getResult()));
-        try {
-            XposedBridge.hookAllConstructors(Class.forName(PAGE + "struct.TabDataPresenter", false, cl),
-                    new XC_MethodHook() {
-                        @Override protected void afterHookedMethod(MethodHookParam p) {
-                            if (!p.hasThrowable()) try { installNavigation(call(p.thisObject, "ނ")); }
-                            catch (Throwable error) { log("Store navigation initialization: " + error); }
-                        }
-                    });
-        } catch (Throwable error) { log("Store navigation presenter unavailable: " + error); }
+        hookTabDataPresenter(cl);
 
         // The old a.a.a.o9b refresh manager was removed in 26.11.3. The presenter accessor
         // below resolves the current manager instance and hooks its List-based update methods.
@@ -207,16 +216,7 @@ public final class StorePurificationHooks {
                 }
             } catch (Throwable error) { log("Store search-result adapter lookup " + fragmentName + ": " + error); }
         }
-        hook(cl, PAGE + "base.CardFragment", "ຑ", false, p -> {
-            String type = p.thisObject.getClass().getName();
-            if (type.equals(PAGE + "main.home.HomeChildCardFragment")) {
-                Object args = XposedHelpers.callStaticMethod(Class.forName("a.a.a.an2", false, cl), "Ԩ",
-                        call(p.thisObject, "getArguments"));
-                // Category cards share HomeChildCardFragment: never erase the category page.
-                String path = (String) call(args, "getRequestPath");
-                tag(p.getResult(), categoryPath(path) ? "category" : "home");
-            }
-        });
+        hookCardFragmentAdapter(cl);
         // These are concrete adapters; the API adapter's methods are abstract.
         for (String adapter : new String[]{"com.nearme.cards.adapter.RecyclerViewCardAdapter",
                 "com.heytap.card.api.listener.CardApiRecyclerViewAdapterProxy"}) {
@@ -299,15 +299,7 @@ public final class StorePurificationHooks {
         }
 
         // The final Mine render receives both online and cached results.
-        hook(cl, MARKET + "mine.MineFragment", "ࢯ", true, p -> {
-            if (!mineEnabled() || p.args[0] == null) return;
-            Object original = p.args[0];
-            List<?> cards = list(call(original, "getCards"));
-            if (cards == null) return;
-            Object copy = copyDto(original);
-            call(copy, "setCards", filterMine(cards));
-            p.args[0] = copy;
-        }, DTO + "ViewLayerWrapDto", "boolean");
+        hookMineRender(cl);
 
         // New inline recommendation result: skip before it is merged with the detail body.
         hook(cl, DETAIL + "detail.a", "ԭ", true,
@@ -339,6 +331,239 @@ public final class StorePurificationHooks {
                 }, "java.util.List");
     }
 
+    private static void hookTabDataPresenter(ClassLoader cl) {
+        String presenterName = PAGE + "struct.TabDataPresenter";
+        try {
+            Class<?> presenterClass = Class.forName(presenterName, false, cl);
+            Method tabDataMethod = findTabDataMethod(presenterClass);
+            if (tabDataMethod != null) {
+                XposedBridge.hookMethod(tabDataMethod, new XC_MethodHook() {
+                    private boolean reported;
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        if (p.hasThrowable()) return;
+                        try {
+                            ensureSettingsReadyForTabs();
+                            lastAppliedTabMask = currentTabMask();
+                            if (tabsFiltered()) p.setResult(filterTabs(p.getResult()));
+                        } catch (Throwable t) {
+                            if (!reported) { reported = true; log("Store TabDataPresenter tab filter: " + t); }
+                        }
+                    }
+                });
+            } else {
+                log("Store hook unavailable " + presenterName + " (tab data getter)");
+            }
+            Method navGetter = findNavigationGetter(presenterClass);
+            if (navGetter != null) {
+                XposedBridge.hookMethod(navGetter, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        if (!p.hasThrowable()) installNavigation(p.getResult());
+                    }
+                });
+            } else {
+                log("Store hook unavailable " + presenterName + " (navigation getter)");
+            }
+            XposedBridge.hookAllConstructors(presenterClass, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.hasThrowable()) return;
+                    try {
+                        if (navGetter != null) {
+                            installNavigation(navGetter.invoke(p.thisObject));
+                        } else {
+                            discoverNavigationFields(p.thisObject);
+                        }
+                    } catch (Throwable error) {
+                        log("Store navigation initialization: " + error);
+                    }
+                }
+            });
+        } catch (Throwable error) {
+            log("Store navigation presenter unavailable: " + error);
+        }
+    }
+
+    private static Method findTabDataMethod(Class<?> presenterClass) {
+        try {
+            Method known = presenterClass.getDeclaredMethod("ރ");
+            known.setAccessible(true);
+            return known;
+        } catch (NoSuchMethodException ignored) {}
+        for (Method method : presenterClass.getDeclaredMethods()) {
+            if (method.getParameterCount() != 0 || Modifier.isStatic(method.getModifiers())) continue;
+            Class<?> ret = method.getReturnType();
+            if (ret.isPrimitive() || ret == Object.class || ret == String.class) continue;
+            try {
+                ret.getMethod("getTabDtoList");
+                method.setAccessible(true);
+                return method;
+            } catch (NoSuchMethodException ignored) {}
+        }
+        return null;
+    }
+
+    private static Method findNavigationGetter(Class<?> presenterClass) {
+        try {
+            Method known = presenterClass.getDeclaredMethod("ނ");
+            known.setAccessible(true);
+            return known;
+        } catch (NoSuchMethodException ignored) {}
+        for (Method method : presenterClass.getDeclaredMethods()) {
+            if (method.getParameterCount() != 0 || Modifier.isStatic(method.getModifiers())) continue;
+            Class<?> ret = method.getReturnType();
+            if (ret.isPrimitive() || ret == Object.class || ret == String.class
+                    || List.class.isAssignableFrom(ret)) continue;
+            if (looksLikeNavigationType(ret)) {
+                method.setAccessible(true);
+                return method;
+            }
+        }
+        return null;
+    }
+
+    private static boolean looksLikeNavigationType(Class<?> type) {
+        for (Method m : type.getMethods()) {
+            if (m.getDeclaringClass() == Object.class) continue;
+            if (m.getReturnType() == void.class && m.getParameterCount() == 1
+                    && m.getParameterTypes()[0] == List.class) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void discoverNavigationFields(Object presenter) {
+        for (Class<?> c = presenter.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers())) continue;
+                Class<?> ft = f.getType();
+                if (ft.isPrimitive() || ft == Object.class || ft == String.class
+                        || List.class.isAssignableFrom(ft)) continue;
+                try {
+                    f.setAccessible(true);
+                    Object value = f.get(presenter);
+                    if (value != null && looksLikeNavigationType(value.getClass())) {
+                        installNavigation(value);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static void hookCardFragmentAdapter(ClassLoader cl) {
+        String cardFragmentName = PAGE + "base.CardFragment";
+        try {
+            Class<?> cardFragment = Class.forName(cardFragmentName, false, cl);
+            Method adapterMethod = null;
+            try {
+                adapterMethod = cardFragment.getDeclaredMethod("ຑ");
+            } catch (NoSuchMethodException ignored) {
+                for (Method m : cardFragment.getDeclaredMethods()) {
+                    if (m.getParameterCount() != 0 || Modifier.isStatic(m.getModifiers())) continue;
+                    String retName = m.getReturnType().getName();
+                    if (retName.equals("com.heytap.card.api.listener.CardApiRecycleViewAdapter")
+                            || retName.equals("com.nearme.cards.adapter.RecyclerViewCardAdapter")
+                            || retName.equals("com.heytap.card.api.listener.CardApiRecyclerViewAdapterProxy")) {
+                        adapterMethod = m;
+                        break;
+                    }
+                }
+            }
+            if (adapterMethod == null) {
+                log("Store hook unavailable " + cardFragmentName + " (adapter getter)");
+                return;
+            }
+            adapterMethod.setAccessible(true);
+            XposedBridge.hookMethod(adapterMethod, new XC_MethodHook() {
+                private boolean reported;
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.hasThrowable()) return;
+                    try {
+                        String type = p.thisObject.getClass().getName();
+                        if (type.equals(PAGE + "main.home.HomeChildCardFragment")) {
+                            String path = resolveHomeChildRequestPath(cl, p.thisObject);
+                            tag(p.getResult(), categoryPath(path) ? "category" : "home");
+                        }
+                    } catch (Throwable t) {
+                        if (!reported) { reported = true; log("Store CardFragment adapter tag: " + t); }
+                    }
+                }
+            });
+        } catch (Throwable error) {
+            log("Store CardFragment hook failed: " + error);
+        }
+    }
+
+    private static String resolveHomeChildRequestPath(ClassLoader cl, Object fragment) {
+        Object bundle = call(fragment, "getArguments");
+        try {
+            Class<?> helper = XposedHelpers.findClassIfExists("a.a.a.an2", cl);
+            if (helper != null) {
+                Object args = XposedHelpers.callStaticMethod(helper, "Ԩ", bundle);
+                if (args != null) return (String) call(args, "getRequestPath");
+            }
+        } catch (Throwable ignored) {}
+        if (bundle instanceof Bundle b) {
+            for (String key : b.keySet()) {
+                Object value = b.get(key);
+                if (value instanceof String s && s.contains("/card/store/")) return s;
+                if (value != null && !value.getClass().isPrimitive() && !(value instanceof CharSequence)) {
+                    Method getter = XposedHelpers.findMethodExactIfExists(value.getClass(), "getRequestPath");
+                    if (getter != null) {
+                        try {
+                            Object path = getter.invoke(value);
+                            if (path instanceof String s) return s;
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void hookMineRender(ClassLoader cl) {
+        String mineName = MARKET + "mine.MineFragment";
+        try {
+            Class<?> mineClass = Class.forName(mineName, false, cl);
+            Class<?> wrapDto = Class.forName(DTO + "ViewLayerWrapDto", false, cl);
+            Method renderMethod = null;
+            try {
+                renderMethod = mineClass.getDeclaredMethod("ࢯ", wrapDto, boolean.class);
+            } catch (NoSuchMethodException ignored) {
+                for (Method m : mineClass.getDeclaredMethods()) {
+                    if (Modifier.isStatic(m.getModifiers()) || m.isBridge()) continue;
+                    Class<?>[] pts = m.getParameterTypes();
+                    if (pts.length == 2 && pts[0] == wrapDto && pts[1] == boolean.class) {
+                        renderMethod = m;
+                        break;
+                    }
+                }
+            }
+            if (renderMethod == null) {
+                log("Store hook unavailable " + mineName + " (render method)");
+                return;
+            }
+            renderMethod.setAccessible(true);
+            XposedBridge.hookMethod(renderMethod, new XC_MethodHook() {
+                private boolean reported;
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    try {
+                        if (!mineEnabled() || p.args[0] == null) return;
+                        Object original = p.args[0];
+                        List<?> cards = list(call(original, "getCards"));
+                        if (cards == null) return;
+                        Object copy = copyDto(original);
+                        call(copy, "setCards", filterMine(cards));
+                        p.args[0] = copy;
+                    } catch (Throwable t) {
+                        if (!reported) { reported = true; log("Store MineFragment filter: " + t); }
+                    }
+                }
+            });
+        } catch (Throwable error) {
+            log("Store MineFragment hook failed: " + error);
+        }
+    }
+
     private static String downloadResponseType(ClassLoader cl, String callback) {
         try {
             for (Method method : Class.forName(callback, false, cl).getDeclaredMethods()) {
@@ -362,6 +587,7 @@ public final class StorePurificationHooks {
             XposedBridge.hookMethod(method, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
                     ensureSettingsReadyForTabs();
+                    lastAppliedTabMask = currentTabMask();
                     if (!tabsFiltered() || !(p.args[0] instanceof List<?> tabs) || tabs.isEmpty()) return;
                     if (!tabs.get(0).getClass().getName().equals("com.heytap.card.main.api.model.TabDto")) return;
                     try { p.args[0] = visibleTabs(tabs); }
@@ -503,16 +729,20 @@ public final class StorePurificationHooks {
         return kept;
     }
 
+    private static int currentTabMask() {
+        return (enabled("hide_featured") ? 1 : 0) | (enabled("hide_games") ? 2 : 0)
+                | (enabled("hide_rank") ? 4 : 0) | (enabled("empty_software") ? 8 : 0);
+    }
+
     private static boolean tabsFiltered() {
-        return enabled("hide_featured") || enabled("hide_games") || enabled("hide_rank")
-                || enabled("empty_software");
+        return currentTabMask() != 0;
     }
 
     private static Object filterTabs(Object original) throws Throwable {
         if (original == null) return null;
         List<?> tabs = list(call(original, "getTabDtoList"));
-        int mask = (enabled("hide_featured") ? 1 : 0) | (enabled("hide_games") ? 2 : 0)
-                | (enabled("hide_rank") ? 4 : 0) | (enabled("empty_software") ? 8 : 0);
+        int mask = currentTabMask();
+        lastAppliedTabMask = mask;
         Object state = XposedHelpers.getAdditionalInstanceField(original, VISIBLE_TABS);
         int selected = (Integer) call(original, "getDefaultSelected");
         // Fragment, navigation and pager must share one visible structure for deep-link selection.
