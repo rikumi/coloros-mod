@@ -19,6 +19,43 @@ internal object MonetBlack {
     fun enabled(context: Context) = preferences(context).getBoolean(KEY, false)
     private fun quote(value: String) = "'" + value.replace("'", "'\\''") + "'"
 
+    /** Lightweight heuristic: native Monet neutral1_800 is never pure black unless overridden. */
+    fun looksActiveInResources(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 34) return false
+        return runCatching {
+            val res = context.resources
+            val id = res.getIdentifier("system_neutral1_800", "color", "android")
+            if (id == 0) return false
+            res.getColor(id, null) == android.graphics.Color.BLACK
+        }.getOrDefault(false)
+    }
+
+    /** Query OMS directly to reconcile desynced UI state (e.g. leftover overlay from an earlier failed enable). */
+    fun queryOmsActive(context: Context): Boolean? {
+        if (Build.VERSION.SDK_INT < 34) return null
+        val apk = context.applicationInfo.sourceDir
+        val command = "CLASSPATH=${quote(apk)} /system/bin/app_process /system/bin " +
+            "com.rikumi.colorosmod.MonetBlackCommand status"
+        return runCatching {
+            val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+            try {
+                if (!process.waitFor(15, TimeUnit.SECONDS)) return null
+                val output = process.inputStream.readNBytes(4096).toString(Charsets.UTF_8)
+                if (process.exitValue() != 0) return null
+                val line = output.lineSequence().firstOrNull { it.startsWith("MONET_BLACK_STATUS:") } ?: return null
+                when (line.substringAfter("MONET_BLACK_STATUS:").trim()) {
+                    "enabled" -> true
+                    "disabled" -> false
+                    else -> null
+                }
+            } finally { process.destroy() }
+        }.getOrNull()
+    }
+
+    fun syncStoredState(context: Context, active: Boolean) {
+        preferences(context).edit().putBoolean(KEY, active).commit()
+    }
+
     @Synchronized
     fun apply(context: Context, enabled: Boolean) {
         check(Build.VERSION.SDK_INT >= 34) { "Android 14 or newer required" }
@@ -67,6 +104,15 @@ internal fun MonetBlackPreference(ctx: Context, onChanged: () -> Unit) {
     val scope = rememberCoroutineScope()
     var checked by remember { mutableStateOf(MonetBlack.enabled(context)) }
     var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!checked && MonetBlack.looksActiveInResources(context)) {
+            val active = withContext(Dispatchers.IO) { MonetBlack.queryOmsActive(context) }
+            if (active == true) {
+                withContext(Dispatchers.IO) { MonetBlack.syncStoredState(context, true) }
+                checked = true
+            }
+        }
+    }
     SettingsSwitchPreference(
         title = context.getString(R.string.ui_system_monet_oled_black),
         developerConfirmedSubtitle = context.getString(R.string.ui_system_monet_oled_black_subtitle),

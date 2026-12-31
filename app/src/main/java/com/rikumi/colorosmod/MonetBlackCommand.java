@@ -33,7 +33,10 @@ public final class MonetBlackCommand {
     }
 
     static void execute(String[] args) throws Exception {
-        if (args.length != 2 || !(args[0].equals("enable") || args[0].equals("disable")))
+        if (args.length < 1) throw new IllegalArgumentException("Expected enable/disable/status");
+        String op = args[0];
+        boolean isStatus = op.equals("status");
+        if (!isStatus && (args.length != 2 || !(op.equals("enable") || op.equals("disable"))))
             throw new IllegalArgumentException("Expected enable/disable and module APK");
         if (Build.VERSION.SDK_INT < 34) throw new UnsupportedOperationException("Android 14 or newer required");
         if (Looper.getMainLooper() == null) Looper.prepareMainLooper();
@@ -53,13 +56,27 @@ public final class MonetBlackCommand {
         Object service = Class.forName("android.content.om.IOverlayManager$Stub").getMethod("asInterface", binder).invoke(null, serviceBinder);
         if (service == null) throw new IllegalStateException("Overlay service unavailable");
         Class<?> identifierType = Class.forName("android.content.om.OverlayIdentifier");
+        Method getInfo = serviceType.getMethod("getOverlayInfoByIdentifier", identifierType, int.class);
+        if (isStatus) {
+            boolean active = false;
+            for (String target : new String[]{"android", "com.android.systemui"}) {
+                String name = PREFIX + (target.equals("android") ? "framework" : "systemui") + "_u" + user;
+                Object identifier = identifierType.getConstructor(String.class, String.class).newInstance(OWNER, name);
+                Object info = getInfo.invoke(service, identifier, user);
+                if (info != null && Boolean.TRUE.equals(info.getClass().getMethod("isEnabled").invoke(info))) {
+                    active = true;
+                    break;
+                }
+            }
+            System.out.println("MONET_BLACK_STATUS: " + (active ? "enabled" : "disabled"));
+            return;
+        }
         Class<?> transactionType = Class.forName("android.content.om.OverlayManagerTransaction");
         Class<?> transactionBuilderType = Class.forName("android.content.om.OverlayManagerTransaction$Builder");
         Object transaction = transactionBuilderType.getConstructor().newInstance();
-        Method getInfo = serviceType.getMethod("getOverlayInfoByIdentifier", identifierType, int.class);
         List<Object> identifiers = new ArrayList<>();
         List<MonetBlackPalette.Entry> palette = List.of();
-        if (args[0].equals("enable")) {
+        if (op.equals("enable")) {
             try (ZipFile apk = new ZipFile(args[1])) {
                 String asset = "assets/monet/tuned-oled-black-" + (Build.VERSION.SDK_INT >= 35 ? "35" : "34") + ".tsv";
                 if (apk.getEntry(asset) == null) throw new IllegalStateException("Built-in Monet palette missing");
@@ -72,9 +89,9 @@ public final class MonetBlackCommand {
             identifiers.add(identifier);
             // Rebuild from a clean OMS registration on every apply. This also recovers
             // fabricated overlays left behind by a previous module installation.
-            if (getInfo.invoke(service, identifier, user) != null)
+            if (hasOverlayForAnyUser(service, getInfo, identifier, users))
                 transactionBuilderType.getMethod("unregisterFabricatedOverlay", identifierType).invoke(transaction, identifier);
-            if (args[0].equals("disable")) continue;
+            if (op.equals("disable")) continue;
             Resources resources = context.getPackageManager().getResourcesForApplication(target);
             Class<?> builderType = Class.forName("android.content.om.FabricatedOverlay$Builder");
             Object overlay = builderType.getConstructor(String.class, String.class, String.class).newInstance(OWNER, name, target);
@@ -107,34 +124,92 @@ public final class MonetBlackCommand {
         Object built = transactionBuilderType.getMethod("build").invoke(transaction);
         serviceType.getMethod("commit", transactionType).invoke(service, built);
         List<OverlayUser> checks = new ArrayList<>();
-        if (args[0].equals("enable")) {
-            Object activation = transactionBuilderType.getConstructor().newInstance();
-            for (Object identifier : identifiers) for (int profile : users) {
-                // OMS registers fabricated overlays only for users present in its settings.
-                // ColorOS MultiApp profiles can exist without any OMS entry. Enabling for
-                // such a profile aborts the whole transaction, including the primary user.
-                if (getInfo.invoke(service, identifier, profile) == null) {
-                    if (profile == user)
-                        throw new IllegalStateException("System did not register Monet overlay for user " + profile);
-                    continue;
+        try {
+            if (op.equals("enable")) {
+                Object activation = transactionBuilderType.getConstructor().newInstance();
+                for (Object identifier : identifiers) for (int profile : users) {
+                    // OMS registers fabricated overlays only for users present in its settings,
+                    // and ColorOS MultiApp profiles (e.g. user 999) may lack target packages like
+                    // com.android.systemui (STATE_MISSING_TARGET). Skip unavailable secondary profiles.
+                    Object info = getInfo.invoke(service, identifier, profile);
+                    if (info == null) {
+                        if (profile == user)
+                            throw new IllegalStateException("System did not register Monet overlay for user " + profile);
+                        continue;
+                    }
+                    if (profile != user && isMissingTarget(info)) continue;
+                    transactionBuilderType.getMethod("setEnabled", identifierType, boolean.class, int.class)
+                            .invoke(activation, identifier, true, profile);
+                    checks.add(new OverlayUser(identifier, profile));
                 }
-                transactionBuilderType.getMethod("setEnabled", identifierType, boolean.class, int.class)
-                        .invoke(activation, identifier, true, profile);
-                checks.add(new OverlayUser(identifier, profile));
+                serviceType.getMethod("commit", transactionType)
+                        .invoke(service, transactionBuilderType.getMethod("build").invoke(activation));
+            } else {
+                for (Object identifier : identifiers) for (int profile : users)
+                    checks.add(new OverlayUser(identifier, profile));
             }
-            serviceType.getMethod("commit", transactionType)
-                    .invoke(service, transactionBuilderType.getMethod("build").invoke(activation));
-        } else {
-            for (Object identifier : identifiers) for (int profile : users)
-                checks.add(new OverlayUser(identifier, profile));
+            for (OverlayUser check : checks) {
+                Object info = getInfo.invoke(service, check.identifier(), check.user());
+                if (op.equals("enable")) {
+                    if (check.user() != user && (info == null || isMissingTarget(info))) continue;
+                    if (info == null || !Boolean.TRUE.equals(info.getClass().getMethod("isEnabled").invoke(info)))
+                        throw new IllegalStateException("System rejected Monet overlay for user " + check.user());
+                } else if (info != null) throw new IllegalStateException("System did not remove Monet overlay for user " + check.user());
+            }
+        } catch (Throwable error) {
+            if (op.equals("enable")) {
+                rollbackRegisteredOverlays(service, serviceType, transactionType, transactionBuilderType,
+                        identifierType, getInfo, identifiers, users);
+            }
+            throw error;
         }
-        for (OverlayUser check : checks) {
-            Object info = getInfo.invoke(service, check.identifier(), check.user());
-            if (args[0].equals("enable")) {
-                if (info == null || !Boolean.TRUE.equals(info.getClass().getMethod("isEnabled").invoke(info)))
-                    throw new IllegalStateException("System rejected Monet overlay for user " + check.user());
-            } else if (info != null) throw new IllegalStateException("System did not remove Monet overlay for user " + check.user());
+    }
+
+    static boolean shouldSkipSecondaryProfile(int primaryUser, int profile, Object info) {
+        if (profile == primaryUser) return false;
+        return info == null || isMissingTarget(info);
+    }
+
+    static boolean isMissingTarget(Object info) {
+        if (info == null) return false;
+        try {
+            int missingState = 0;
+            try {
+                missingState = info.getClass().getField("STATE_MISSING_TARGET").getInt(null);
+            } catch (NoSuchFieldException ignored) {}
+            int state = info.getClass().getField("state").getInt(info);
+            return state == missingState;
+        } catch (Throwable ignored) {
+            return false;
         }
+    }
+
+    private static boolean hasOverlayForAnyUser(Object service, Method getInfo, Object identifier, Set<Integer> users)
+            throws Exception {
+        for (int profile : users) {
+            if (getInfo.invoke(service, identifier, profile) != null) return true;
+        }
+        return false;
+    }
+
+    private static void rollbackRegisteredOverlays(Object service, Class<?> serviceType, Class<?> transactionType,
+            Class<?> transactionBuilderType, Class<?> identifierType, Method getInfo,
+            List<Object> identifiers, Set<Integer> users) {
+        try {
+            Object rollback = transactionBuilderType.getConstructor().newInstance();
+            Method unregister = transactionBuilderType.getMethod("unregisterFabricatedOverlay", identifierType);
+            boolean any = false;
+            for (Object identifier : identifiers) {
+                if (hasOverlayForAnyUser(service, getInfo, identifier, users)) {
+                    unregister.invoke(rollback, identifier);
+                    any = true;
+                }
+            }
+            if (any) {
+                serviceType.getMethod("commit", transactionType)
+                        .invoke(service, transactionBuilderType.getMethod("build").invoke(rollback));
+            }
+        } catch (Throwable ignored) {}
     }
     private MonetBlackCommand() {}
 }
