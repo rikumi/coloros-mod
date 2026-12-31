@@ -70,6 +70,15 @@ final class TileBackgroundSaturationHooks {
         return isAvailable() && readBoolCached(TileBackgroundEnhancement.ENABLED, false);
     }
 
+    static boolean hasTrackedEffects() {
+        synchronized (trackedDrawables) {
+            if (!trackedDrawables.isEmpty()) return true;
+        }
+        synchronized (trackedShaders) {
+            return !trackedShaders.isEmpty();
+        }
+    }
+
     static int currentPercent() {
         return TileBackgroundEnhancement.clamp(
                 readIntCached(TileBackgroundEnhancement.VALUE, TileBackgroundEnhancement.DEFAULT));

@@ -217,6 +217,13 @@ final class QsCarrierRows {
             if (entry.getValue().row.get() == row) applyAllocation(entry.getKey(), entry.getValue(), true);
     }
 
+    static boolean hasActiveCollapse() {
+        if (hiding) return true;
+        for (State state : rows.values()) if (state.collapsed) return true;
+        for (Allocation allocation : allocations.values()) if (allocation.collapsed) return true;
+        return false;
+    }
+
     static void refresh(boolean hide) {
         hiding = hide;
         for (var entry : new ArrayList<>(rows.entrySet())) apply(entry.getKey(), entry.getValue());

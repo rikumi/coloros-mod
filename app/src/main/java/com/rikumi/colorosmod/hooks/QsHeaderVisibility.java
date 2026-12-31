@@ -35,15 +35,17 @@ final class QsHeaderVisibility {
     }
 
     private static Object field(Object object, String name) {
-        try { return XposedHelpers.getObjectField(object, name); }
-        catch (NoSuchFieldError unavailable) { return null; }
+        return XposedHelpers.getObjectFieldIfExists(object, name);
     }
 
     private static View callView(Object object, String name) {
+        if (object == null) return null;
+        java.lang.reflect.Method method = XposedHelpers.findMethodExactIfExists(object.getClass(), name);
+        if (method == null) return null;
         try {
-            Object value = XposedHelpers.callMethod(object, name);
+            Object value = method.invoke(object);
             return value instanceof View view ? view : null;
-        } catch (NoSuchMethodError unavailable) { return null; }
+        } catch (Throwable ignored) { return null; }
     }
 
     static boolean containsClock(View view) {

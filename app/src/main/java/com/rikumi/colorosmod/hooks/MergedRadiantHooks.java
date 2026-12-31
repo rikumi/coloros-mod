@@ -261,11 +261,11 @@ public final class MergedRadiantHooks {
         return false;
     }
     static boolean enabled(View view) {
-        return !restoring && readBool(KEY_QS_MERGED_HOLLOW, false)
-                && readBool(KEY_QS_MERGED_RADIANT, false) && merged(view);
+        return !restoring && readBoolCached(KEY_QS_MERGED_HOLLOW, false)
+                && readBoolCached(KEY_QS_MERGED_RADIANT, false) && merged(view);
     }
     static boolean circleEnabled(View view) {
-        if (restoring || !readBool(KEY_QS_MERGED_HOLLOW, false) || !merged(view)) return false;
+        if (restoring || !readBoolCached(KEY_QS_MERGED_HOLLOW, false) || !merged(view)) return false;
         View tile = tileOwner(view);
         return tile != null && highlightClass.isInstance(tile);
     }
@@ -285,13 +285,13 @@ public final class MergedRadiantHooks {
         return callback instanceof View view ? view : null;
     }
     static boolean iconOnlyBackground(Drawable drawable) {
-        if (restoring || !readBool(KEY_QS_MERGED_HOLLOW, false)) return false;
+        if (restoring || !readBoolCached(KEY_QS_MERGED_HOLLOW, false)) return false;
         View owner = drawableOwner(drawable), tile = tileOwner(owner);
         return tile != null && highlightClass.isInstance(tile) && circleEnabled(tile)
                 && owner == XposedHelpers.getObjectField(tile, "mBg");
     }
     static Integer activeBackground(Drawable drawable) {
-        if (restoring || !readBool(KEY_QS_MERGED_RADIANT, false)) return null;
+        if (restoring || !readBoolCached(KEY_QS_MERGED_RADIANT, false)) return null;
         View tile = tileOwner(drawableOwner(drawable));
         return tile != null && enabled(tile) && !circleEnabled(tile)
                 ? (drawable.getClass().getSimpleName().equals("MixColorTileDrawable") ? 0 : activeWhite(tile)) : null;

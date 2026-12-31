@@ -23,6 +23,8 @@ public final class ActiveTileOutlineHooks {
     private static Class<?> strokeUniforms;
     private static int activeAttr, inoperableAttr;
     private static Class<?> separateTileClass, separateSliderClass, nativeBlurClass;
+    private static java.lang.reflect.Field mixMaskColorField, mixAutoBlurField, mixPathField;
+    private static java.lang.reflect.Field gradientColorDrawableField, gradientPathField;
     private static final ThreadLocal<DrawFrame> drawing = new ThreadLocal<>();
 
     private static final WeakHashMap<Drawable, Overlay> overlays = new WeakHashMap<>();
@@ -73,30 +75,46 @@ public final class ActiveTileOutlineHooks {
             Class<?> flags = XposedHelpers.findClass("com.oplus.systemui.qs.base.res.model.TileViewFlag", pkg.classLoader);
             activeAttr = (Integer) XposedHelpers.callMethod(XposedHelpers.getStaticObjectField(flags, "Active"), "getAttr");
             inoperableAttr = (Integer) XposedHelpers.callMethod(XposedHelpers.getStaticObjectField(flags, "Inoperable"), "getAttr");
-            XposedHelpers.findAndHookDeclaredMethod("com.oplus.systemui.qs.base.res.drawable.MixColorTileDrawable",
-                    pkg.classLoader, "draw", Canvas.class, new XC_MethodHook() {
+            Class<?> mixDrawableClass = XposedHelpers.findClass(
+                    "com.oplus.systemui.qs.base.res.drawable.MixColorTileDrawable", pkg.classLoader);
+            mixMaskColorField = XposedHelpers.findFieldIfExists(mixDrawableClass, "maskColor");
+            mixAutoBlurField = XposedHelpers.findFieldIfExists(mixDrawableClass, "autoBlurDrawable");
+            mixPathField = XposedHelpers.findFieldIfExists(mixDrawableClass, "path");
+            Class<?> gradientDrawableClass = XposedHelpers.findClass(
+                    "com.oplus.systemui.qs.base.res.drawable.GradientTileDrawable", pkg.classLoader);
+            gradientColorDrawableField = XposedHelpers.findFieldIfExists(gradientDrawableClass, "colorDrawable");
+            gradientPathField = XposedHelpers.findFieldIfExists(gradientDrawableClass, "path");
+            XposedHelpers.findAndHookDeclaredMethod(mixDrawableClass,
+                    "draw", Canvas.class, new XC_MethodHook() {
                         @Override protected void beforeHookedMethod(MethodHookParam p) {
                             Drawable drawable = (Drawable) p.thisObject;
                             if (MergedRadiantHooks.iconOnlyBackground(drawable)) return;
                             Integer radiantColor = MergedRadiantHooks.activeBackground(drawable);
-                            boolean customColor = readBool(KEY_QS_ACTIVE_COLOR_ENABLED, false);
-                            if (radiantColor == null && !customColor && !readBool(KEY_QS_ACTIVE_OUTLINE_ENABLED, false)) return;
-                            if (!tracked.containsKey(drawable)) {
-                                Object autoBlur = XposedHelpers.getObjectField(drawable, "autoBlurDrawable");
-                                Object proxy = XposedHelpers.callMethod(autoBlur, "getViewBlurProxy");
-                                View owner = (View) XposedHelpers.callMethod(proxy, "getView");
-                                if (owner != null) { views.put(owner, true); tracked.put(drawable, true); }
+                            boolean customColor = readBoolCached(KEY_QS_ACTIVE_COLOR_ENABLED, false);
+                            boolean outlineEnabled = readBoolCached(KEY_QS_ACTIVE_OUTLINE_ENABLED, false);
+                            if (radiantColor == null && !customColor && !outlineEnabled) return;
+                            Object proxy = null;
+                            View owner = null;
+                            boolean needTrack = !tracked.containsKey(drawable);
+                            boolean needContour = strokeUniforms != null && outlineEnabled;
+                            if (needTrack || needContour) {
+                                Object autoBlur = readField(mixAutoBlurField, drawable, "autoBlurDrawable");
+                                proxy = XposedHelpers.callMethod(autoBlur, "getViewBlurProxy");
+                                owner = (View) XposedHelpers.callMethod(proxy, "getView");
+                                if (needTrack && owner != null) { views.put(owner, true); tracked.put(drawable, true); }
                             }
+                            int maskColor = 0;
+                            boolean maskRead = false;
                             if ((radiantColor != null || customColor) && isActive(drawable)) {
-                                int original = XposedHelpers.getIntField(drawable, "maskColor");
-                                p.setObjectExtra("originalMaskColor", original);
-                                XposedHelpers.setIntField(drawable, "maskColor", radiantColor != null ? radiantColor : readInt(KEY_QS_ACTIVE_COLOR, DEFAULT_QS_ACTIVE_COLOR));
+                                maskColor = readIntField(mixMaskColorField, drawable, "maskColor");
+                                p.setObjectExtra("originalMaskColor", maskColor);
+                                maskColor = radiantColor != null ? radiantColor
+                                        : readIntCached(KEY_QS_ACTIVE_COLOR, DEFAULT_QS_ACTIVE_COLOR);
+                                writeIntField(mixMaskColorField, drawable, "maskColor", maskColor);
+                                maskRead = true;
                             }
-                            if (strokeUniforms != null && readBool(KEY_QS_ACTIVE_OUTLINE_ENABLED, false)) {
-                                Object autoBlur = XposedHelpers.getObjectField(drawable, "autoBlurDrawable");
-                                Object proxy = XposedHelpers.callMethod(autoBlur, "getViewBlurProxy");
-                                View owner = (View) XposedHelpers.callMethod(proxy, "getView");
-                                int mask = XposedHelpers.getIntField(drawable, "maskColor");
+                            if (needContour) {
+                                int mask = maskRead ? maskColor : readIntField(mixMaskColorField, drawable, "maskColor");
                                 int alpha = drawable.getAlpha();
                                 // Match MixColorTileDrawable.draw's effective mask alpha.
                                 int maskAlpha = ((mask >>> 24) * (alpha + (alpha >> 7))) >> 8;
@@ -107,12 +125,15 @@ public final class ActiveTileOutlineHooks {
                             }
                         }
                         @Override protected void afterHookedMethod(MethodHookParam p) {
+                            Object original = p.getObjectExtra("originalMaskColor");
+                            if (original instanceof Integer color) {
+                                writeIntField(mixMaskColorField, p.thisObject, "maskColor", color);
+                            }
                             DrawFrame frame = (DrawFrame) p.getObjectExtra("contourDrawFrame");
+                            if (frame == null) return;
                             try {
-                                Object original = p.getObjectExtra("originalMaskColor");
-                                if (original instanceof Integer color) XposedHelpers.setIntField(p.thisObject, "maskColor", color);
                                 if (p.hasThrowable() || strokeUniforms == null
-                                        || !readBool(KEY_QS_ACTIVE_OUTLINE_ENABLED, false)) return;
+                                        || !readBoolCached(KEY_QS_ACTIVE_OUTLINE_ENABLED, false)) return;
                                 Drawable drawable = (Drawable) p.thisObject;
                                 if (MergedRadiantHooks.iconOnlyBackground(drawable) || !isActive(drawable) || drawable.getAlpha() == 0) return;
 
@@ -124,21 +145,19 @@ public final class ActiveTileOutlineHooks {
                                     overlays.put(drawable, null);
                                 }
                             } finally {
-                                if (frame != null) {
-                                    if (frame.previous == null) drawing.remove();
-                                    else drawing.set(frame.previous);
-                                }
+                                if (frame.previous == null) drawing.remove();
+                                else drawing.set(frame.previous);
                             }
                         }
                     });
             // 非模糊模式的卡片使用 GradientTileDrawable，直接替换本次填色，不改原生颜色状态。
-            XposedHelpers.findAndHookDeclaredMethod("com.oplus.systemui.qs.base.res.drawable.GradientTileDrawable",
-                    pkg.classLoader, "draw", Canvas.class, new XC_MethodHook() {
+            XposedHelpers.findAndHookDeclaredMethod(gradientDrawableClass,
+                    "draw", Canvas.class, new XC_MethodHook() {
                         @Override protected void beforeHookedMethod(MethodHookParam p) {
                             Drawable drawable = (Drawable) p.thisObject;
                             if (MergedRadiantHooks.iconOnlyBackground(drawable)) return;
                             Integer radiantColor = MergedRadiantHooks.activeBackground(drawable);
-                            if ((radiantColor == null && !readBool(KEY_QS_ACTIVE_COLOR_ENABLED, false)) || !isActive(drawable)) return;
+                            if ((radiantColor == null && !readBoolCached(KEY_QS_ACTIVE_COLOR_ENABLED, false)) || !isActive(drawable)) return;
                             if (!tracked.containsKey(drawable)) {
                                 Drawable.Callback callback = drawable.getCallback();
                                 for (int i = 0; callback instanceof Drawable parent && i < 8; i++) callback = parent.getCallback();
@@ -146,12 +165,13 @@ public final class ActiveTileOutlineHooks {
                             }
                             Paint paint = colorPaints.get(drawable);
                             if (paint == null) { paint = new Paint(Paint.ANTI_ALIAS_FLAG); colorPaints.put(drawable, paint); }
-                            int color = radiantColor != null ? radiantColor : readInt(KEY_QS_ACTIVE_COLOR, DEFAULT_QS_ACTIVE_COLOR);
+                            int color = radiantColor != null ? radiantColor
+                                    : readIntCached(KEY_QS_ACTIVE_COLOR, DEFAULT_QS_ACTIVE_COLOR);
                             paint.setColor(color);
                             paint.setAlpha((color >>> 24) * drawable.getAlpha() / 255);
-                            Drawable original = (Drawable) XposedHelpers.getObjectField(drawable, "colorDrawable");
+                            Drawable original = (Drawable) readField(gradientColorDrawableField, drawable, "colorDrawable");
                             paint.setColorFilter(radiantColor != null ? null : original.getColorFilter());
-                            ((Canvas) p.args[0]).drawPath((Path) XposedHelpers.getObjectField(drawable, "path"), paint);
+                            ((Canvas) p.args[0]).drawPath((Path) readField(gradientPathField, drawable, "path"), paint);
                             p.setResult(null);
                         }
                     });
@@ -269,6 +289,30 @@ public final class ActiveTileOutlineHooks {
             this.previous = previous; this.proxy = proxy; this.canvas = canvas;
             this.separate = separate; this.maskAlpha = maskAlpha;
         }
+    }
+
+    private static Object readField(java.lang.reflect.Field field, Object target, String fallbackName) {
+        if (field != null) {
+            try { return field.get(target); }
+            catch (IllegalAccessException ignored) {}
+        }
+        return XposedHelpers.getObjectField(target, fallbackName);
+    }
+
+    private static int readIntField(java.lang.reflect.Field field, Object target, String fallbackName) {
+        if (field != null) {
+            try { return field.getInt(target); }
+            catch (IllegalAccessException ignored) {}
+        }
+        return XposedHelpers.getIntField(target, fallbackName);
+    }
+
+    private static void writeIntField(java.lang.reflect.Field field, Object target, String fallbackName, int value) {
+        if (field != null) {
+            try { field.setInt(target, value); return; }
+            catch (IllegalAccessException ignored) {}
+        }
+        XposedHelpers.setIntField(target, fallbackName, value);
     }
 
     private static boolean isActive(Drawable drawable) {

@@ -23,7 +23,25 @@ public final class XposedHelpers {
 
     private static final Object QUIESCE_LOCK = new Object();
     private static volatile boolean QUIESCING;
-    private static int IN_FLIGHT;
+    private static final java.util.concurrent.atomic.AtomicInteger IN_FLIGHT =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final Class<?>[] EMPTY_CLASSES = new Class<?>[0];
+    private static final class MissingSentinel {
+        @SuppressWarnings("unused")
+        private static final Object FIELD = null;
+        @SuppressWarnings("unused")
+        private static void method() {}
+    }
+    private static final Field MISSING_FIELD;
+    private static final Method MISSING_METHOD;
+    static {
+        try {
+            MISSING_FIELD = MissingSentinel.class.getDeclaredField("FIELD");
+            MISSING_METHOD = MissingSentinel.class.getDeclaredMethod("method");
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
 
     private XposedHelpers() {
     }
@@ -173,26 +191,23 @@ public final class XposedHelpers {
         return unhooks;
     }
 
+    private record FieldKey(Class<?> owner, String name) { }
     private record MethodKey(Class<?> owner, String name, List<Class<?>> types) { }
     private static final Map<MethodKey, Method> EXACT_METHODS = new ConcurrentHashMap<>();
     private static final Map<MethodKey, Method> MATCHED_METHODS = new ConcurrentHashMap<>();
 
     // ------------------------------------------------------------------ 方法查找
 
-    public static Method findMethodExactIfExists(Class<?> clazz, String methodName, Class<?>... parameterTypes) {
-        if (clazz == null) return null;
-        try {
-            return findMethodExact(clazz, methodName, parameterTypes);
-        } catch (NoSuchMethodError e) {
-            return null;
-        }
+    private static List<Class<?>> methodTypesKey(Class<?>[] types) {
+        return types.length == 0 ? java.util.Collections.emptyList() : Arrays.asList(types.clone());
     }
 
-    public static Method findMethodExact(Class<?> clazz, String methodName, Class<?>... parameterTypes) {
-        Class<?>[] types = (parameterTypes == null) ? new Class<?>[0] : parameterTypes;
-        MethodKey key = new MethodKey(clazz, methodName, Arrays.asList(types.clone()));
+    public static Method findMethodExactIfExists(Class<?> clazz, String methodName, Class<?>... parameterTypes) {
+        if (clazz == null) return null;
+        Class<?>[] types = (parameterTypes == null || parameterTypes.length == 0) ? EMPTY_CLASSES : parameterTypes;
+        MethodKey key = new MethodKey(clazz, methodName, methodTypesKey(types));
         Method cached = EXACT_METHODS.get(key);
-        if (cached != null) return cached;
+        if (cached != null) return cached == MISSING_METHOD ? null : cached;
         Class<?> clz = clazz;
         while (clz != null) {
             try {
@@ -213,11 +228,19 @@ public final class XposedHelpers {
             } catch (NoSuchMethodException ignored) {
             }
         }
+        EXACT_METHODS.put(key, MISSING_METHOD);
+        return null;
+    }
+
+    public static Method findMethodExact(Class<?> clazz, String methodName, Class<?>... parameterTypes) {
+        Class<?>[] types = (parameterTypes == null || parameterTypes.length == 0) ? EMPTY_CLASSES : parameterTypes;
+        Method method = findMethodExactIfExists(clazz, methodName, types);
+        if (method != null) return method;
         throw new NoSuchMethodError(clazz.getName() + "#" + methodName + parametersString(types) + "#exact");
     }
 
     public static Constructor<?> findConstructorExact(Class<?> clazz, Class<?>... parameterTypes) {
-        Class<?>[] types = (parameterTypes == null) ? new Class<?>[0] : parameterTypes;
+        Class<?>[] types = (parameterTypes == null || parameterTypes.length == 0) ? EMPTY_CLASSES : parameterTypes;
         try {
             Constructor<?> ctor = clazz.getDeclaredConstructor(types);
             ctor.setAccessible(true);
@@ -228,15 +251,19 @@ public final class XposedHelpers {
     }
 
     public static Method findMethodBestMatch(Class<?> clazz, String methodName, Class<?>... parameterTypes) {
-        Class<?>[] types = (parameterTypes == null) ? new Class<?>[0] : parameterTypes;
-        MethodKey key = new MethodKey(clazz, methodName, Arrays.asList(types.clone()));
+        Class<?>[] types = (parameterTypes == null || parameterTypes.length == 0) ? EMPTY_CLASSES : parameterTypes;
+        MethodKey key = new MethodKey(clazz, methodName, methodTypesKey(types));
         Method cached = MATCHED_METHODS.get(key);
-        if (cached != null) return cached;
-        try {
-            Method method = findMethodExact(clazz, methodName, types);
-            MATCHED_METHODS.put(key, method);
-            return method;
-        } catch (Throwable ignored) {
+        if (cached != null) {
+            if (cached == MISSING_METHOD) {
+                throw new NoSuchMethodError(clazz.getName() + "#" + methodName + parametersString(types) + "#bestmatch");
+            }
+            return cached;
+        }
+        Method exact = findMethodExactIfExists(clazz, methodName, types);
+        if (exact != null) {
+            MATCHED_METHODS.put(key, exact);
+            return exact;
         }
 
         Method bestMatch = null;
@@ -268,6 +295,7 @@ public final class XposedHelpers {
             }
         }
         if (bestMatch == null) {
+            MATCHED_METHODS.put(key, MISSING_METHOD);
             throw new NoSuchMethodError(clazz.getName() + "#" + methodName + parametersString(types) + "#bestmatch");
         }
         bestMatch.setAccessible(true);
@@ -430,12 +458,13 @@ public final class XposedHelpers {
         }
     }
 
-    private static final Map<String, Field> FIELD_CACHE = new ConcurrentHashMap<String, Field>();
+    private static final Map<FieldKey, Field> FIELD_CACHE = new ConcurrentHashMap<>();
 
-    public static Field findField(Class<?> clazz, String fieldName) {
-        String key = clazz.getName() + '#' + fieldName;
+    public static Field findFieldIfExists(Class<?> clazz, String fieldName) {
+        if (clazz == null || fieldName == null) return null;
+        FieldKey key = new FieldKey(clazz, fieldName);
         Field cached = FIELD_CACHE.get(key);
-        if (cached != null) return cached;
+        if (cached != null) return cached == MISSING_FIELD ? null : cached;
 
         Class<?> clz = clazz;
         while (clz != null) {
@@ -448,6 +477,24 @@ public final class XposedHelpers {
                 clz = clz.getSuperclass();
             }
         }
+        FIELD_CACHE.put(key, MISSING_FIELD);
+        return null;
+    }
+
+    public static Object getObjectFieldIfExists(Object obj, String fieldName) {
+        if (obj == null) return null;
+        Field field = findFieldIfExists(obj.getClass(), fieldName);
+        if (field == null) return null;
+        try {
+            return field.get(obj);
+        } catch (IllegalAccessException e) {
+            throw new IllegalAccessError(e.getMessage());
+        }
+    }
+
+    public static Field findField(Class<?> clazz, String fieldName) {
+        Field field = findFieldIfExists(clazz, fieldName);
+        if (field != null) return field;
         throw new NoSuchFieldError(clazz.getName() + '.' + fieldName);
     }
 
@@ -506,7 +553,9 @@ public final class XposedHelpers {
         long deadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
         synchronized (QUIESCE_LOCK) {
             QUIESCING = true;
-            while (IN_FLIGHT != 0) {
+            // Full fence via AtomicInteger so any concurrent enterHook() either sees QUIESCING==true
+            // or has already incremented IN_FLIGHT before this read.
+            while (IN_FLIGHT.addAndGet(0) != 0) {
                 long left = deadline - android.os.SystemClock.uptimeMillis();
                 if (left <= 0) {
                     QUIESCING = false;
@@ -534,16 +583,24 @@ public final class XposedHelpers {
     }
 
     private static boolean enterHook() {
-        synchronized (QUIESCE_LOCK) {
-            if (QUIESCING) return false;
-            IN_FLIGHT++;
-            return true;
+        if (QUIESCING) return false;
+        IN_FLIGHT.incrementAndGet();
+        if (QUIESCING) {
+            if (IN_FLIGHT.decrementAndGet() == 0) {
+                synchronized (QUIESCE_LOCK) {
+                    QUIESCE_LOCK.notifyAll();
+                }
+            }
+            return false;
         }
+        return true;
     }
 
     private static void leaveHook() {
-        synchronized (QUIESCE_LOCK) {
-            if (--IN_FLIGHT == 0) QUIESCE_LOCK.notifyAll();
+        if (IN_FLIGHT.decrementAndGet() == 0 && QUIESCING) {
+            synchronized (QUIESCE_LOCK) {
+                QUIESCE_LOCK.notifyAll();
+            }
         }
     }
 
@@ -737,7 +794,7 @@ public final class XposedHelpers {
     }
 
     private static Class<?>[] parameterTypes(Object[] args) {
-        if (args == null || args.length == 0) return new Class<?>[0];
+        if (args == null || args.length == 0) return EMPTY_CLASSES;
         Class<?>[] types = new Class<?>[args.length];
         for (int i = 0; i < args.length; i++) {
             types[i] = (args[i] != null) ? args[i].getClass() : null;

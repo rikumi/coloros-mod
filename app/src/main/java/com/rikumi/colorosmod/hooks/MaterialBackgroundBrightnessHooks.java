@@ -164,14 +164,25 @@ final class MaterialBackgroundBrightnessHooks {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
                     Object drawable = XposedHelpers.getObjectField(p.thisObject, "autoBlurDrawable");
                     Object proxy = XposedHelpers.callMethod(drawable, "getViewBlurProxy");
+                    boolean needRadius = hasTileBlurRadiusWork();
+                    boolean needSaturation = TileBackgroundSaturationHooks.isEnabled()
+                            || TileBackgroundSaturationHooks.hasTrackedEffects();
+                    if (!restoring && !tileColorAdjustEnabled() && !needRadius && !needSaturation) {
+                        if (!tileProxies.containsKey(proxy)) tileProxies.put(proxy, true);
+                        return;
+                    }
                     Object config = XposedHelpers.callMethod(proxy, "getBlurConfig");
                     Object mix = XposedHelpers.callMethod(config, "getPlatformMixConfig");
                     Integer before = kind(mix);
-                    markTileConfig(proxy, mix);
-                    boolean radiusChanged = syncTileBlurRadius(proxy);
-                    if (tileProxies.put(proxy, true) == null || radiusChanged || !java.util.Objects.equals(before, kind(mix)))
+                    Object blurDrawable = resolveProxyBlurDrawable(proxy);
+                    markTileConfig(proxy, mix, blurDrawable);
+                    boolean radiusChanged = needRadius && syncTileBlurRadiusConfig(config);
+                    Integer after = kind(mix);
+                    if (tileProxies.put(proxy, true) == null || radiusChanged || !java.util.Objects.equals(before, after))
                         XposedHelpers.callMethod(proxy, "applyBlurConfig");
-                    syncProxyTileSaturation(proxy, Integer.valueOf(TILE).equals(kind(mix)));
+                    if (needSaturation) {
+                        syncProxyTileSaturation(proxy, blurDrawable, Integer.valueOf(TILE).equals(after));
+                    }
                 }
             });
             // Highlight Wi-Fi/Bluetooth cards can use a solid GradientTileDrawable,
@@ -194,18 +205,33 @@ final class MaterialBackgroundBrightnessHooks {
                     int kind;
                     WeakHashMap<Object, Boolean> tracked;
                     if (qsSeekBar.isInstance(view)) {
+                        boolean needRadius = hasTileBlurRadiusWork();
+                        boolean needSaturation = TileBackgroundSaturationHooks.isEnabled()
+                                || TileBackgroundSaturationHooks.hasTrackedEffects();
                         if (isActiveSeekBarProxy(proxy, view)) {
+                            if (!restoring && !needRadius && !needSaturation
+                                    && !tileProxies.containsKey(proxy)
+                                    && activeSliderProxies.containsKey(proxy)) {
+                                return;
+                            }
                             Object config = XposedHelpers.callMethod(proxy, "getBlurConfig");
                             Object mix = XposedHelpers.callMethod(config, "getPlatformMixConfig");
                             boolean wasAdjusted = tileProxies.remove(proxy) != null;
                             synchronized (MaterialBackgroundBrightnessHooks.class) {
                                 wasAdjusted |= configs.remove(new Key(mix)) != null;
                             }
-                            recordProxyTileDrawable(proxy, false);
-                            syncProxyTileSaturation(proxy, false);
-                            boolean radiusChanged = syncTileBlurRadius(proxy);
+                            Object blurDrawable = resolveProxyBlurDrawable(proxy);
+                            recordTileDrawableState(blurDrawable, false);
+                            if (needSaturation) {
+                                syncProxyTileSaturation(proxy, blurDrawable, false);
+                            }
+                            boolean radiusChanged = needRadius && syncTileBlurRadiusConfig(config);
                             if (wasAdjusted || radiusChanged) XposedHelpers.callMethod(proxy, "applyBlurConfig");
                             if (activeSliderProxies.put(proxy, true) == null) diagnostic("active slider foreground preserved");
+                            return;
+                        }
+                        if (!restoring && !tileColorAdjustEnabled() && !needRadius && !needSaturation) {
+                            if (!tileProxies.containsKey(proxy)) tileProxies.put(proxy, true);
                             return;
                         }
                         kind = TILE; tracked = tileProxies;
@@ -214,15 +240,20 @@ final class MaterialBackgroundBrightnessHooks {
                     else return;
                     Object config = XposedHelpers.callMethod(proxy, "getBlurConfig");
                     Object mix = XposedHelpers.callMethod(config, "getPlatformMixConfig");
-                    boolean radiusChanged = kind == TILE && syncTileBlurRadius(proxy);
+                    boolean needRadius = kind == TILE && hasTileBlurRadiusWork();
+                    boolean radiusChanged = needRadius && syncTileBlurRadiusConfig(config);
                     boolean needsApply = tracked.put(proxy, true) == null || kind(mix) == null || radiusChanged;
-                    markProxy(proxy, kind);
-                    if (needsApply && (kind(mix) != null || radiusChanged)) {
+                    Object blurDrawable = kind == TILE ? resolveProxyBlurDrawable(proxy) : null;
+                    if (kind == TILE) markTileConfig(proxy, mix, blurDrawable);
+                    else markProxy(proxy, kind);
+                    Integer resolvedKind = kind(mix);
+                    if (needsApply && (resolvedKind != null || radiusChanged)) {
                         diagnostic("background discovered: kind=" + kind + ", view=" + view.getClass().getName());
                         XposedHelpers.callMethod(proxy, "applyBlurConfig");
                     }
-                    if (kind == TILE) {
-                        syncProxyTileSaturation(proxy, Integer.valueOf(TILE).equals(kind(mix)));
+                    if (kind == TILE && (TileBackgroundSaturationHooks.isEnabled()
+                            || TileBackgroundSaturationHooks.hasTrackedEffects())) {
+                        syncProxyTileSaturation(proxy, blurDrawable, Integer.valueOf(TILE).equals(resolvedKind));
                     }
                 }
             });
@@ -426,6 +457,10 @@ final class MaterialBackgroundBrightnessHooks {
     }
 
     private static void markTileConfig(Object proxy, Object mix) {
+        markTileConfig(proxy, mix, resolveProxyBlurDrawable(proxy));
+    }
+
+    private static void markTileConfig(Object proxy, Object mix, Object blurDrawable) {
         Object view = XposedHelpers.callMethod(proxy, "getView");
         boolean excluded;
         if (qsSeekBar.isInstance(view)) {
@@ -437,10 +472,10 @@ final class MaterialBackgroundBrightnessHooks {
         }
         if (excluded) {
             synchronized (MaterialBackgroundBrightnessHooks.class) { configs.remove(new Key(mix)); }
-            recordProxyTileDrawable(proxy, false);
+            recordTileDrawableState(blurDrawable, false);
         } else {
             mark(mix, TILE);
-            recordProxyTileDrawable(proxy, true);
+            recordTileDrawableState(blurDrawable, true);
         }
     }
 
@@ -454,11 +489,25 @@ final class MaterialBackgroundBrightnessHooks {
         }
     }
 
+    private static boolean hasTileBlurRadiusWork() {
+        if (!restoring && readBoolCached(KEY_QS_BLUR_RADIUS_ENABLED, false)) return true;
+        synchronized (nativeTileBlurRadius) {
+            return !nativeTileBlurRadius.isEmpty();
+        }
+    }
+
     private static boolean syncTileBlurRadius(Object proxy) {
         if (proxy == null) return false;
         try {
-            Object config = XposedHelpers.callMethod(proxy, "getBlurConfig");
-            if (config == null) return false;
+            return syncTileBlurRadiusConfig(XposedHelpers.callMethod(proxy, "getBlurConfig"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean syncTileBlurRadiusConfig(Object config) {
+        if (config == null) return false;
+        try {
             int current = ((Number) XposedHelpers.callMethod(config, "getBlurRadius")).intValue();
             boolean customEnabled = !restoring && readBoolCached(KEY_QS_BLUR_RADIUS_ENABLED, false);
             if (customEnabled) {
@@ -486,28 +535,27 @@ final class MaterialBackgroundBrightnessHooks {
         }
     }
 
-    private static void syncProxyTileSaturation(Object proxy, boolean adjustable) {
+    private static Object resolveProxyBlurDrawable(Object proxy) {
+        if (proxy == null) return null;
+        Object renderer = XposedHelpers.getObjectFieldIfExists(proxy, "platformBlurDrawable");
+        if (renderer == null || (platformRenderer != null && !platformRenderer.isInstance(renderer))) return null;
+        return XposedHelpers.getObjectFieldIfExists(renderer, "blurDrawable");
+    }
+
+    private static void syncProxyTileSaturation(Object proxy, Object drawable, boolean adjustable) {
+        if (drawable == null) return;
         try {
-            Object renderer = XposedHelpers.getObjectField(proxy, "platformBlurDrawable");
-            if (renderer == null || !platformRenderer.isInstance(renderer)) return;
-            Object drawable = XposedHelpers.getObjectField(renderer, "blurDrawable");
-            if (drawable == null) return;
             if (TileBackgroundSaturationHooks.needsSync(drawable, adjustable, restoring)) {
                 XposedHelpers.callMethod(proxy, "applyBlurConfig");
             }
         } catch (Throwable ignored) {}
     }
 
-    private static void recordProxyTileDrawable(Object proxy, boolean adjustable) {
-        try {
-            Object renderer = XposedHelpers.getObjectField(proxy, "platformBlurDrawable");
-            if (renderer == null || !platformRenderer.isInstance(renderer)) return;
-            Object drawable = XposedHelpers.getObjectField(renderer, "blurDrawable");
-            if (drawable == null) return;
-            synchronized (tileDrawableState) {
-                tileDrawableState.put(drawable, adjustable);
-            }
-        } catch (Throwable ignored) {}
+    private static void recordTileDrawableState(Object drawable, boolean adjustable) {
+        if (drawable == null) return;
+        synchronized (tileDrawableState) {
+            tileDrawableState.put(drawable, adjustable);
+        }
     }
 
     private static Boolean getTileDrawableState(Object drawable) {

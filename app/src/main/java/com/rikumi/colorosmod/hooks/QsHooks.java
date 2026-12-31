@@ -26,6 +26,8 @@ import com.rikumi.colorosmod.xposed.XC_LoadPackage;
 public final class QsHooks {
     private static final ThreadLocal<Integer> panelBlurRadiusDepth = new ThreadLocal<>();
     private static final java.util.WeakHashMap<Object, Boolean> nameHosts = new java.util.WeakHashMap<>();
+    private static final java.util.WeakHashMap<Object, Boolean> qsStatusClusterHidden = new java.util.WeakHashMap<>();
+    private static final java.util.WeakHashMap<Object, Boolean> separateStatusClusterHidden = new java.util.WeakHashMap<>();
     private static final android.os.Handler radiusHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private static final java.util.Map<Object, Object[]> radiusSliders = java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
     private static final java.util.Map<Class<?>, Object[]> radiusOutlines = new java.util.concurrent.ConcurrentHashMap<>();
@@ -190,8 +192,12 @@ public final class QsHooks {
 
     static void applyQsStatusClusterFade(Object fractionListener, float expansionFraction) {
         Object controller = XposedHelpers.getObjectField(fractionListener, "this$0");
-        boolean enabled = readBool(KEY_QS_TOPMARGIN_ENABLED, false);
+        boolean enabled = readBoolCached(KEY_QS_TOPMARGIN_ENABLED, false);
         boolean hide = enabled && expansionFraction > 0f;
+        boolean wasHidden = Boolean.TRUE.equals(qsStatusClusterHidden.get(controller));
+        if (!hide && !wasHidden) return;
+        if (hide) qsStatusClusterHidden.put(controller, Boolean.TRUE);
+        else qsStatusClusterHidden.remove(controller);
 
         setQsStatusVisibility(controller, "quickStatus", hide);
         setQsStatusVisibility(controller, "fakeStatusIconContainer", hide);
@@ -208,7 +214,7 @@ public final class QsHooks {
 
     static void setQsStatusVisibility(Object controller, String fieldName, boolean hide) {
         try {
-            Object value = XposedHelpers.getObjectField(controller, fieldName);
+            Object value = XposedHelpers.getObjectFieldIfExists(controller, fieldName);
             if (value instanceof android.view.View) {
                 if (android.os.Build.VERSION.SDK_INT >= 37
                         && QsHeaderVisibility.containsClock(controller, (View) value)) return;
@@ -220,16 +226,24 @@ public final class QsHooks {
     }
 
     static void applySeparateStatusClusterFade(Object controller, float expansionFraction) {
-        boolean enabled = readBool(KEY_QS_TOPMARGIN_ENABLED, false);
+        boolean enabled = readBoolCached(KEY_QS_TOPMARGIN_ENABLED, false);
         boolean hide = enabled && expansionFraction > 0f;
-        setQsStatusVisibility(controller, "fakeStatusIconContainer", hide);
-        setQsStatusVisibility(controller, "fakeNotificationIconContainer", hide);
-        if (hide) {
-            hideSeparateStatusIconsView(controller);
+        boolean wasHidden = Boolean.TRUE.equals(separateStatusClusterHidden.get(controller));
+        if (hide || wasHidden) {
+            if (hide) separateStatusClusterHidden.put(controller, Boolean.TRUE);
+            else separateStatusClusterHidden.remove(controller);
+            setQsStatusVisibility(controller, "fakeStatusIconContainer", hide);
+            setQsStatusVisibility(controller, "fakeNotificationIconContainer", hide);
+            if (hide) {
+                hideSeparateStatusIconsView(controller);
+            }
         }
         if (android.os.Build.VERSION.SDK_INT >= 37) {
-            QsCarrierRows.trackController(controller, readBoolCached(KEY_QS_CARRIER_ENABLED, false));
-            QsCarrierRows.refresh(readBoolCached(KEY_QS_CARRIER_ENABLED, false));
+            boolean hideCarrier = readBoolCached(KEY_QS_CARRIER_ENABLED, false);
+            if (hideCarrier || QsCarrierRows.hasActiveCollapse()) {
+                QsCarrierRows.trackController(controller, hideCarrier);
+                QsCarrierRows.refresh(hideCarrier);
+            }
         }
     }
 
@@ -976,6 +990,8 @@ public final class QsHooks {
         radiusSizeListeners.clear();
         radiusSliders.clear();
         radiusOutlines.clear();
+        qsStatusClusterHidden.clear();
+        separateStatusClusterHidden.clear();
         radiusApplied = false;
     }
 
