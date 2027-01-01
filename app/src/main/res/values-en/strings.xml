@@ -61,14 +61,8 @@
     <string name="battery_sw_aon_title">Disable residual AON attention rules</string>
     <string name="battery_sw_smart5g_title">Drop to 4G off-screen (Smart 5G)</string>
     <string name="battery_opt_group_aggressive">Aggressive power saving (Caution)</string>
-    <string name="battery_agg_wakelock_title">Block all 3rd-party wake locks</string>
-    <string name="battery_agg_wakelock_sub">Deny 3rd-party CPU wake locks (reversible)</string>
-    <string name="battery_agg_doze_wl_title">Disable Doze whitelist</string>
-    <string name="battery_agg_doze_wl_sub">Clear user Doze whitelist (auto-restores)</string>
     <string name="battery_agg_deep_doze_title">Instant deep Doze</string>
     <string name="battery_agg_deep_doze_sub">Enter deep Doze 1 min after screen off</string>
-    <string name="battery_agg_bg_restrict_title">Strict 3rd-party background limit</string>
-    <string name="battery_agg_bg_restrict_sub">Restrict background work; may delay push</string>
     <string name="battery_agg_standby_title">Forced app standby mode</string>
     <string name="battery_agg_standby_sub">Throttle non-foreground app scheduling</string>
     <string name="privacy_opt_title">Privacy protection</string>
@@ -99,15 +93,6 @@
     <string name="privacy_scan_dns_ok_dot">Encrypted Private DNS enabled</string>
     <string name="privacy_scan_dns_warn">No hosts blocker or Private DNS active</string>
     <string name="privacy_scan_dns_warn_mod">Hosts module inactive; tap to apply</string>
-    <string name="privacy_scan_applist_title">Commercial app list access</string>
-    <string name="privacy_scan_applist_ok">Major commercial apps blocked</string>
-    <string name="privacy_scan_applist_warn">%1$d commercial apps can read app list</string>
-    <string name="privacy_scan_lan_title">Commercial LAN scanning</string>
-    <string name="privacy_scan_lan_ok">Major commercial apps LAN blocked</string>
-    <string name="privacy_scan_lan_warn">%1$d commercial apps can scan LAN</string>
-    <string name="privacy_scan_sensor_title">Commercial motion sensors</string>
-    <string name="privacy_scan_sensor_ok">Accelerometer and gyro access blocked</string>
-    <string name="privacy_scan_sensor_warn">%1$d apps allow high-rate motion polling</string>
     <string name="privacy_sw_carrier_title">Uninstall carrier registration telemetry</string>
     <string name="privacy_sw_sys_title">Disable system telemetry</string>
     <string name="privacy_sw_sys_sub">Turn off crash logs, UX &amp; APK uploads</string>
@@ -118,10 +103,4 @@
     <string name="privacy_sw_hosts_sub">Bind-mount hosts to block telemetry</string>
     <string name="privacy_sw_loc_title">Disable bg location &amp; offline find</string>
     <string name="privacy_sw_loc_sub">May delay Find My Device updates</string>
-    <string name="privacy_sw_applist_title">Block commercial apps reading app list</string>
-    <string name="privacy_sw_lan_title">Block commercial apps scanning LAN</string>
-    <string name="privacy_sw_motion_sensor_title">Block commercial apps motion sensors</string>
-    <string name="privacy_sw_global_clip_title">Globally block background clipboard reads</string>
-    <string name="privacy_commercial_apps_prefix">For simplicity, commercial apps only include </string>
-    <string name="privacy_commercial_apps_suffix">; adjust other apps in system privacy settings</string>
 </resources>

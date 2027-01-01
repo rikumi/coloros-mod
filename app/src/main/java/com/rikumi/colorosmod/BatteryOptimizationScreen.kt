@@ -50,9 +50,6 @@ import kotlinx.coroutines.withContext
 
 internal const val BATTERY_OPT_PAGE = "battery_optimization"
 
-private const val PREF_SAVED_DOZE_WHITELIST = "battery_opt_saved_doze_whitelist"
-private const val PREF_WAKELOCK_BLOCKED_PKGS = "battery_opt_wakelock_blocked_pkgs"
-private const val PREF_BG_RESTRICTED_PKGS = "battery_opt_bg_restricted_pkgs"
 private const val PREF_SAVED_AOD_IMMEDIATE = "battery_opt_saved_aod_immediate"
 private const val PREF_SAVED_AOD_ENERGY_SAVING = "battery_opt_saved_aod_energy_saving"
 private const val PREF_SAVED_AOD_USER_SET_TIME = "battery_opt_saved_aod_user_set_time"
@@ -66,7 +63,6 @@ private const val PREF_PERSIST_AOD_NO_ALLDAY = "battery_opt_persist_aod_no_allda
 private const val PREF_PERSIST_RESIDUAL_AON = "battery_opt_persist_residual_aon"
 private const val PREF_PERSIST_SMART_5G = "battery_opt_persist_smart5g"
 private const val PREF_PERSIST_CLEAN_STALE_DOZE = "battery_opt_persist_clean_stale_doze"
-private const val PREF_PERSIST_DOZE_WL_DISABLED = "battery_opt_persist_doze_wl_disabled"
 private const val PREF_PERSIST_AGGRESSIVE_DOZE = "battery_opt_persist_aggressive_doze"
 private const val PREF_PERSIST_FORCED_STANDBY = "battery_opt_persist_forced_standby"
 
@@ -210,10 +206,7 @@ private data class BatterySnapshot(
     val aodSwitchEnabled: Boolean = false,
     val hasCellular: Boolean = false,
     val lightSmart5gEnabled: Boolean = false,
-    val allThirdPartyWakeLocksDisabled: Boolean = false,
-    val dozeWhitelistDisabled: Boolean = false,
     val aggressiveDozeEnabled: Boolean = false,
-    val strictThirdPartyBgRestricted: Boolean = false,
     val forcedAppStandbyEnabled: Boolean = false,
 )
 
@@ -377,16 +370,13 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
         done
         echo "EMPTY_MA=${'$'}empty_ma"
         stale_doze=0
-        user_doze=0
         ota_doze=0
         for p in $(dumpsys deviceidle 2>/dev/null | sed -n '/Whitelist user apps:/,/Whitelist (except idle)/p' | grep '^    ' | tr -d ' '); do
-          user_doze=$((user_doze + 1))
           [ "${'$'}p" = "com.oplus.ota" ] && ota_doze=1
           pm path "${'$'}p" >/dev/null 2>&1 || stale_doze=$((stale_doze + 1))
         done
         echo "STALE_DOZE=${'$'}stale_doze"
         echo "OTA_DOZE=${'$'}ota_doze"
-        echo "USER_DOZE=${'$'}user_doze"
         echo "DOZE_CONST=$(settings get global device_idle_constants 2>/dev/null)"
         echo "FORCED_STANDBY=$(settings get global forced_app_standby_enabled 2>/dev/null)"
         if pm path com.google.android.gms >/dev/null 2>&1; then
@@ -433,10 +423,6 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
     val disabledGms = values["GMS_DIS"]?.toIntOrNull() ?: 0
     val gmsInstalled = values["GMS_INST"] != "0"
     val logsReduced = values["LOG_S"] == "W" && values["LOG_C"] == "W" && values["LOG_A"] == "W" && values["LOG_W"] == "W"
-    val prefs = ctx.settingsPrefs()
-    val savedWakeLockBlocked = !prefs.getStringSet(PREF_WAKELOCK_BLOCKED_PKGS, emptySet()).isNullOrEmpty()
-    val savedBgRestricted = !prefs.getStringSet(PREF_BG_RESTRICTED_PKGS, emptySet()).isNullOrEmpty()
-    val userDozeCount = values["USER_DOZE"]?.toIntOrNull() ?: -1
     val dozeConst = values["DOZE_CONST"].orEmpty()
     val aodSwitchOn = values["AOD_SWITCH"] == "1"
     val aodImmediateOn = values["AOD_IMMED"] == "1"
@@ -465,10 +451,7 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
         aodSwitchEnabled = aodSwitchOn,
         hasCellular = hasCellular,
         lightSmart5gEnabled = values["SMART5G"] == "1",
-        allThirdPartyWakeLocksDisabled = savedWakeLockBlocked,
-        dozeWhitelistDisabled = userDozeCount == 0,
         aggressiveDozeEnabled = dozeConst.contains("sensing_to=0") && dozeConst.contains("inactive_to=60000"),
-        strictThirdPartyBgRestricted = savedBgRestricted,
         forcedAppStandbyEnabled = values["FORCED_STANDBY"] == "1",
     )
 }
@@ -790,85 +773,10 @@ private const val CLEAN_STALE_DOZE_CMD =
         "pm path \"\$p\" >/dev/null 2>&1 || dumpsys deviceidle whitelist \"-\$p\" 2>/dev/null || true; " +
         "done; dumpsys deviceidle whitelist -com.oplus.ota 2>/dev/null || true"
 
-private const val CLEAR_ALL_USER_DOZE_CMD =
-    "for p in \$(dumpsys deviceidle 2>/dev/null | sed -n '/Whitelist user apps:/,/Whitelist (except idle)/p' | grep '^    ' | tr -d ' '); do " +
-        "dumpsys deviceidle whitelist \"-\$p\" 2>/dev/null || true; " +
-        "done"
-
 private fun cleanStaleDozeWhitelist(ctx: Context): Boolean {
     val ok = runRoot(CLEAN_STALE_DOZE_CMD) != null
     if (ok) setBatteryPersistFlag(ctx, PREF_PERSIST_CLEAN_STALE_DOZE, true)
     return ok
-}
-
-private fun listThirdPartyPackages(selfPackage: String): List<String>? {
-    val raw = runRoot("pm list packages -3 2>/dev/null") ?: return null
-    return raw.lineSequence()
-        .map { it.removePrefix("package:").trim() }
-        .filter { it.isNotEmpty() && it != selfPackage }
-        .toList()
-}
-
-private fun applyAllThirdPartyWakeLocksDisabled(ctx: Context, disable: Boolean): Boolean {
-    val prefs = ctx.settingsPrefs()
-    return if (disable) {
-        val pkgs = listThirdPartyPackages(ctx.packageName) ?: return false
-        if (pkgs.isEmpty()) return true
-        val cmd = pkgs.joinToString("; ") { p ->
-            "cmd appops set '$p' WAKE_LOCK ignore 2>/dev/null || true; " +
-                "cmd appops set --uid '$p' WAKE_LOCK ignore 2>/dev/null || true"
-        }
-        val ok = runRoot(cmd) != null
-        if (ok) prefs.edit().putStringSet(PREF_WAKELOCK_BLOCKED_PKGS, pkgs.toSet()).apply()
-        ok
-    } else {
-        val saved = prefs.getStringSet(PREF_WAKELOCK_BLOCKED_PKGS, emptySet()).orEmpty()
-        val pkgs = if (saved.isNotEmpty()) saved.toList() else (listThirdPartyPackages(ctx.packageName) ?: return false)
-        val cmd = pkgs.joinToString("; ") { p ->
-            "cmd appops set '$p' WAKE_LOCK allow 2>/dev/null || true; " +
-                "cmd appops set --uid '$p' WAKE_LOCK allow 2>/dev/null || true"
-        }
-        val ok = runRoot(cmd) != null
-        if (ok) prefs.edit().remove(PREF_WAKELOCK_BLOCKED_PKGS).apply()
-        ok
-    }
-}
-
-private fun applyDozeWhitelistDisabled(ctx: Context, disable: Boolean): Boolean {
-    val prefs = ctx.settingsPrefs()
-    return if (disable) {
-        val raw = runRoot(
-            "dumpsys deviceidle 2>/dev/null | sed -n '/Whitelist user apps:/,/Whitelist (except idle)/p' | grep '^    ' | tr -d ' '",
-        ) ?: return false
-        val current = raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        if (current.isNotEmpty()) {
-            val cmd = current.joinToString("; ") { p -> "dumpsys deviceidle whitelist '-$p' 2>/dev/null || true" }
-            if (runRoot(cmd) == null) return false
-            if (prefs.getStringSet(PREF_SAVED_DOZE_WHITELIST, emptySet()).isNullOrEmpty()) {
-                val installed = current.filter { pkg ->
-                    runCatching { ctx.packageManager.getPackageInfo(pkg, 0) }.isSuccess
-                }
-                prefs.edit().putStringSet(PREF_SAVED_DOZE_WHITELIST, installed.toSet()).apply()
-            }
-        }
-        setBatteryPersistFlag(ctx, PREF_PERSIST_DOZE_WL_DISABLED, true)
-        true
-    } else {
-        val saved = prefs.getStringSet(PREF_SAVED_DOZE_WHITELIST, emptySet()).orEmpty()
-        val ok = if (saved.isEmpty()) {
-            true
-        } else {
-            val cmd = saved.joinToString("; ") { p -> "dumpsys deviceidle whitelist '+$p' 2>/dev/null || true" }
-            runRoot(cmd) != null
-        }
-        if (ok) {
-            prefs.edit()
-                .remove(PREF_SAVED_DOZE_WHITELIST)
-                .putBoolean(PREF_PERSIST_DOZE_WL_DISABLED, false)
-                .apply()
-        }
-        ok
-    }
 }
 
 private fun applyAggressiveDoze(ctx: Context, enabled: Boolean): Boolean {
@@ -881,29 +789,6 @@ private fun applyAggressiveDoze(ctx: Context, enabled: Boolean): Boolean {
     ) != null
     if (ok) setBatteryPersistFlag(ctx, PREF_PERSIST_AGGRESSIVE_DOZE, enabled)
     return ok
-}
-
-private fun applyStrictThirdPartyBgRestricted(ctx: Context, restrict: Boolean): Boolean {
-    val prefs = ctx.settingsPrefs()
-    return if (restrict) {
-        val pkgs = listThirdPartyPackages(ctx.packageName) ?: return false
-        if (pkgs.isEmpty()) return true
-        val cmd = pkgs.joinToString("; ") { p ->
-            "cmd appops set '$p' RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true"
-        }
-        val ok = runRoot(cmd) != null
-        if (ok) prefs.edit().putStringSet(PREF_BG_RESTRICTED_PKGS, pkgs.toSet()).apply()
-        ok
-    } else {
-        val saved = prefs.getStringSet(PREF_BG_RESTRICTED_PKGS, emptySet()).orEmpty()
-        val pkgs = if (saved.isNotEmpty()) saved.toList() else (listThirdPartyPackages(ctx.packageName) ?: return false)
-        val cmd = pkgs.joinToString("; ") { p ->
-            "cmd appops set '$p' RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true"
-        }
-        val ok = runRoot(cmd) != null
-        if (ok) prefs.edit().remove(PREF_BG_RESTRICTED_PKGS).apply()
-        ok
-    }
 }
 
 private fun applyForcedAppStandby(ctx: Context, enabled: Boolean): Boolean {
@@ -951,9 +836,7 @@ internal fun buildPersistedBatteryShell(ctx: Context, delayedOnly: Boolean = fal
     if (prefs.getBoolean(PREF_PERSIST_REDUNDANT_GMS, false)) {
         cmds += buildRedundantGmsCommand(true)
     }
-    if (prefs.getBoolean(PREF_PERSIST_DOZE_WL_DISABLED, false)) {
-        cmds += CLEAR_ALL_USER_DOZE_CMD
-    } else if (prefs.getBoolean(PREF_PERSIST_CLEAN_STALE_DOZE, false)) {
+    if (prefs.getBoolean(PREF_PERSIST_CLEAN_STALE_DOZE, false)) {
         cmds += CLEAN_STALE_DOZE_CMD
     }
     return cmds.joinToString("; ")
@@ -1177,34 +1060,10 @@ internal fun BatteryOptimizationScreen(
                 val enabled = current?.hasRoot == true && !busy
                 SettingsCard {
                     SettingsSwitchPreference(
-                        checked = current?.allThirdPartyWakeLocksDisabled == true,
-                        onCheckedChange = { target -> runAction { applyAllThirdPartyWakeLocksDisabled(ctx, target) } },
-                        title = stringResource(R.string.battery_agg_wakelock_title),
-                        developerConfirmedSubtitle = stringResource(R.string.battery_agg_wakelock_sub),
-                        enabled = enabled,
-                    )
-                    SettingsItemDivider()
-                    SettingsSwitchPreference(
-                        checked = current?.dozeWhitelistDisabled == true,
-                        onCheckedChange = { target -> runAction { applyDozeWhitelistDisabled(ctx, target) } },
-                        title = stringResource(R.string.battery_agg_doze_wl_title),
-                        developerConfirmedSubtitle = stringResource(R.string.battery_agg_doze_wl_sub),
-                        enabled = enabled,
-                    )
-                    SettingsItemDivider()
-                    SettingsSwitchPreference(
                         checked = current?.aggressiveDozeEnabled == true,
                         onCheckedChange = { target -> runAction { applyAggressiveDoze(ctx, target) } },
                         title = stringResource(R.string.battery_agg_deep_doze_title),
                         developerConfirmedSubtitle = stringResource(R.string.battery_agg_deep_doze_sub),
-                        enabled = enabled,
-                    )
-                    SettingsItemDivider()
-                    SettingsSwitchPreference(
-                        checked = current?.strictThirdPartyBgRestricted == true,
-                        onCheckedChange = { target -> runAction { applyStrictThirdPartyBgRestricted(ctx, target) } },
-                        title = stringResource(R.string.battery_agg_bg_restrict_title),
-                        developerConfirmedSubtitle = stringResource(R.string.battery_agg_bg_restrict_sub),
                         enabled = enabled,
                     )
                     SettingsItemDivider()

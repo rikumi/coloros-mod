@@ -40,14 +40,10 @@ internal const val PRIVACY_PROTECT_PAGE = "privacy_protection"
 
 private const val PREF_DISABLED_CARRIER_PKGS = "privacy_disabled_carrier_pkgs"
 private const val PREF_DISABLED_VENDOR_PKGS = "privacy_disabled_vendor_pkgs"
-private const val PREF_GLOBAL_CLIPBOARD_BLOCKED_PKGS = "privacy_global_clipboard_blocked_pkgs"
 
 private const val PREF_PERSIST_SYS_TELEM = "privacy_opt_persist_sys_telem"
 private const val PREF_PERSIST_BG_LOC = "privacy_opt_persist_bg_loc"
 private const val PREF_PERSIST_VENDOR_BG = "privacy_opt_persist_vendor_bg"
-private const val PREF_PERSIST_COMMERCIAL_APPLIST = "privacy_opt_persist_commercial_applist"
-private const val PREF_PERSIST_COMMERCIAL_LAN = "privacy_opt_persist_commercial_lan"
-private const val PREF_PERSIST_MOTION_SENSOR = "privacy_opt_persist_motion_sensor"
 
 private const val PRIVACY_HOSTS_MODULE_ID = "colorosmod_privacy_hosts"
 private const val PRIVACY_HOSTS_MODDIR = "/data/adb/modules/$PRIVACY_HOSTS_MODULE_ID"
@@ -106,22 +102,6 @@ private val VENDOR_BG_SUPPRESS_PACKAGES = listOf(
     "com.oplus.location",
 )
 
-// 常见高风险商业应用清单（避开地图导航及米家/绿米等需局域网通信的智能家居应用）。
-private val COMMERCIAL_PRIVACY_PACKAGES = listOf(
-    "com.tencent.mm",
-    "com.tencent.mobileqq",
-    "com.tencent.wework",
-    "com.taobao.taobao",
-    "com.taobao.idlefish",
-    "com.eg.android.AlipayGphone",
-    "com.netease.cloudmusic",
-    "com.xingin.xhs",
-    "com.ss.android.ugc.aweme",
-    "com.jingdong.app.mall",
-    "com.xunmeng.pinduoduo",
-    "com.sankuai.meituan",
-)
-
 private const val UTRACE_DISABLED_JSON =
     """{"log_enabled":false,"log_enabled_v2":false,"log_expire_days":1,"log_expire_days_v2":1,"max_log_files_mb":1,"max_log_file_size_mb":1,"HLOG_CONFIG_ENV":0}"""
 
@@ -135,9 +115,6 @@ private enum class PrivacyQuickFix {
     SUPPRESS_VENDOR_BG,
     DISABLE_SYSTEM_TELEMETRY_SETTINGS,
     ENABLE_PRIVACY_HOSTS,
-    BLOCK_COMMERCIAL_APP_LIST,
-    BLOCK_COMMERCIAL_LAN,
-    RESTRICT_MOTION_SENSORS,
 }
 
 private data class PrivacyScanItem(
@@ -160,12 +137,6 @@ private data class PrivacySnapshot(
     val privacyHostsActive: Boolean = false,
     val privateDnsHostname: Boolean = false,
     val bgLocationTightened: Boolean = false,
-    val commercialAppListOpenCount: Int = 0,
-    val commercialLanOpenCount: Int = 0,
-    val commercialInstalledCount: Int = 0,
-    val motionSensorInstalledCount: Int = 0,
-    val motionSensorAllowedCount: Int = 0,
-    val globalClipboardBlocked: Boolean = false,
 )
 
 internal val PrivacyProtectCategoryIcon: ImageVector by lazy {
@@ -204,12 +175,11 @@ internal val PrivacyProtectCategoryIcon: ImageVector by lazy {
 }
 
 private fun scanPrivacySnapshot(ctx: Context): PrivacySnapshot {
+    repairRemovedThirdPartyOpsSync(ctx)
     ensurePersistedOptimizationsForCurrentSystemServer(ctx)
     val carrierList = CARRIER_TELEMETRY_PACKAGES.joinToString(" ")
     val vendorList = VENDOR_TELEMETRY_PACKAGES.joinToString(" ")
     val vendorBgList = VENDOR_BG_SUPPRESS_PACKAGES.joinToString(" ")
-    val commercialList = COMMERCIAL_PRIVACY_PACKAGES.joinToString(" ")
-    val motionPkgs = commercialList
     val script = """
         echo "UID=$(id -u)"
         enabled_pkgs=$(pm list packages -e --user 0 2>/dev/null)
@@ -280,31 +250,6 @@ private fun scanPrivacySnapshot(ctx: Context): PrivacySnapshot {
         if [ "${'$'}paired_loc" != "0" ]; then loc_ok=0; fi
         if [ -n "${'$'}find_ble" ] && [ "${'$'}find_ble" != "null" ] && ! echo "${'$'}find_ble" | grep -q '"switchStatus":0'; then loc_ok=0; fi
         echo "LOC_OK=${'$'}loc_ok"
-
-        cm_tot=0; cm_applist=0; cm_lan=0
-        for p in $commercialList; do
-          if echo "${'$'}enabled_pkgs" | grep -qx "package:${'$'}p"; then
-            cm_tot=$((cm_tot + 1))
-            op1=$(cmd appops get "${'$'}p" GET_INSTALLED_APPS 2>/dev/null | tr '\n' ' ')
-            echo "${'$'}op1" | grep -qE 'ignore|deny' || cm_applist=$((cm_applist + 1))
-            op2=$(cmd appops get "${'$'}p" ACCESS_LOCAL_NETWORK 2>/dev/null | tr '\n' ' ')
-            echo "${'$'}op2" | grep -qE 'ignore|deny' || cm_lan=$((cm_lan + 1))
-          fi
-        done
-        echo "CM_TOT=${'$'}cm_tot"
-        echo "CM_APPLIST=${'$'}cm_applist"
-        echo "CM_LAN=${'$'}cm_lan"
-
-        ms_inst=0; ms_allow=0
-        for p in $motionPkgs; do
-          if echo "${'$'}enabled_pkgs" | grep -qx "package:${'$'}p"; then
-            ms_inst=$((ms_inst + 1))
-            op=$(cmd appops get "${'$'}p" DIRECTION_SENSORS 2>/dev/null | tr '\n' ' ')
-            echo "${'$'}op" | grep -qE 'ignore|deny' || ms_allow=$((ms_allow + 1))
-          fi
-        done
-        echo "MS_INST=${'$'}ms_inst"
-        echo "MS_ALLOW=${'$'}ms_allow"
     """.trimIndent()
     val raw = runRoot(script) ?: return PrivacySnapshot(hasRoot = false)
     val values = raw.lineSequence()
@@ -315,7 +260,6 @@ private fun scanPrivacySnapshot(ctx: Context): PrivacySnapshot {
         .toMap()
     if (values["UID"] != "0") return PrivacySnapshot(hasRoot = false)
 
-    val prefs = ctx.settingsPrefs()
     return PrivacySnapshot(
         hasRoot = true,
         carrierInstalledCount = values["CARRIER_INST"]?.toIntOrNull() ?: 0,
@@ -328,12 +272,6 @@ private fun scanPrivacySnapshot(ctx: Context): PrivacySnapshot {
         privacyHostsActive = values["HOSTS_OK"] == "1",
         privateDnsHostname = values["PDNS_MODE"] == "hostname",
         bgLocationTightened = values["LOC_OK"] == "1",
-        commercialAppListOpenCount = values["CM_APPLIST"]?.toIntOrNull() ?: 0,
-        commercialLanOpenCount = values["CM_LAN"]?.toIntOrNull() ?: 0,
-        commercialInstalledCount = values["CM_TOT"]?.toIntOrNull() ?: 0,
-        motionSensorInstalledCount = values["MS_INST"]?.toIntOrNull() ?: 0,
-        motionSensorAllowedCount = values["MS_ALLOW"]?.toIntOrNull() ?: 0,
-        globalClipboardBlocked = !prefs.getStringSet(PREF_GLOBAL_CLIPBOARD_BLOCKED_PKGS, emptySet()).isNullOrEmpty(),
     )
 }
 
@@ -451,63 +389,6 @@ private fun buildPrivacyScanItems(ctx: Context, s: PrivacySnapshot): List<Privac
             severity = BatteryScanSeverity.WARN,
             quickFix = PrivacyQuickFix.ENABLE_PRIVACY_HOSTS,
         )
-    }
-
-    // 6 & 7. 商业应用读取应用列表与扫描局域网
-    if (s.commercialInstalledCount > 0) {
-        items += if (s.commercialAppListOpenCount == 0) {
-            PrivacyScanItem(
-                id = "applist",
-                title = ctx.getString(R.string.privacy_scan_applist_title),
-                summary = ctx.getString(R.string.privacy_scan_applist_ok),
-                severity = BatteryScanSeverity.PASS,
-            )
-        } else {
-            PrivacyScanItem(
-                id = "applist",
-                title = ctx.getString(R.string.privacy_scan_applist_title),
-                summary = ctx.getString(R.string.privacy_scan_applist_warn, s.commercialAppListOpenCount),
-                severity = BatteryScanSeverity.WARN,
-                quickFix = PrivacyQuickFix.BLOCK_COMMERCIAL_APP_LIST,
-            )
-        }
-
-        items += if (s.commercialLanOpenCount == 0) {
-            PrivacyScanItem(
-                id = "lan_access",
-                title = ctx.getString(R.string.privacy_scan_lan_title),
-                summary = ctx.getString(R.string.privacy_scan_lan_ok),
-                severity = BatteryScanSeverity.PASS,
-            )
-        } else {
-            PrivacyScanItem(
-                id = "lan_access",
-                title = ctx.getString(R.string.privacy_scan_lan_title),
-                summary = ctx.getString(R.string.privacy_scan_lan_warn, s.commercialLanOpenCount),
-                severity = BatteryScanSeverity.WARN,
-                quickFix = PrivacyQuickFix.BLOCK_COMMERCIAL_LAN,
-            )
-        }
-    }
-
-    // 8. 商业应用动作与方向传感器
-    if (s.motionSensorInstalledCount > 0) {
-        items += if (s.motionSensorAllowedCount == 0) {
-            PrivacyScanItem(
-                id = "motion_sensor",
-                title = ctx.getString(R.string.privacy_scan_sensor_title),
-                summary = ctx.getString(R.string.privacy_scan_sensor_ok),
-                severity = BatteryScanSeverity.PASS,
-            )
-        } else {
-            PrivacyScanItem(
-                id = "motion_sensor",
-                title = ctx.getString(R.string.privacy_scan_sensor_title),
-                summary = ctx.getString(R.string.privacy_scan_sensor_warn, s.motionSensorAllowedCount),
-                severity = BatteryScanSeverity.WARN,
-                quickFix = PrivacyQuickFix.RESTRICT_MOTION_SENSORS,
-            )
-        }
     }
     return items
 }
@@ -704,40 +585,6 @@ private fun applyBgLocationTightened(ctx: Context, tighten: Boolean): Boolean {
     return ok
 }
 
-private fun applyCommercialAppOp(ctx: Context, op: String, persistKey: String, block: Boolean): Boolean {
-    val mode = if (block) "ignore" else "default"
-    val pkgs = COMMERCIAL_PRIVACY_PACKAGES.joinToString(" ")
-    val ok = runRoot(
-        """
-        for p in $pkgs; do
-          if pm path "${'$'}p" >/dev/null 2>&1; then
-            cmd appops set "${'$'}p" $op $mode 2>/dev/null || true
-            cmd appops set --uid "${'$'}p" $op $mode 2>/dev/null || true
-          fi
-        done
-        """.trimIndent(),
-    ) != null
-    if (ok) setPrivacyPersistFlag(ctx, persistKey, block)
-    return ok
-}
-
-private fun applyMotionSensorsBlocked(ctx: Context, blocked: Boolean): Boolean {
-    val mode = if (blocked) "ignore" else "default"
-    val pkgs = COMMERCIAL_PRIVACY_PACKAGES.joinToString(" ")
-    val ok = runRoot(
-        """
-        for p in $pkgs; do
-          if pm path "${'$'}p" >/dev/null 2>&1; then
-            cmd appops set "${'$'}p" DIRECTION_SENSORS $mode 2>/dev/null || true
-            cmd appops set --uid "${'$'}p" DIRECTION_SENSORS $mode 2>/dev/null || true
-          fi
-        done
-        """.trimIndent(),
-    ) != null
-    if (ok) setPrivacyPersistFlag(ctx, PREF_PERSIST_MOTION_SENSOR, blocked)
-    return ok
-}
-
 internal fun buildPersistedPrivacyShell(ctx: Context, delayedOnly: Boolean = false): String {
     val prefs = ctx.settingsPrefs()
     val cmds = mutableListOf<String>()
@@ -749,54 +596,11 @@ internal fun buildPersistedPrivacyShell(ctx: Context, delayedOnly: Boolean = fal
             val pkgs = VENDOR_BG_SUPPRESS_PACKAGES.joinToString(" ")
             cmds += "for p in $pkgs; do pm path \"\$p\" >/dev/null 2>&1 && { cmd appops set \"\$p\" RUN_IN_BACKGROUND ignore 2>/dev/null || true; cmd appops set \"\$p\" RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true; }; done"
         }
-        if (prefs.getBoolean(PREF_PERSIST_COMMERCIAL_APPLIST, false)) {
-            val pkgs = COMMERCIAL_PRIVACY_PACKAGES.joinToString(" ")
-            cmds += "for p in $pkgs; do pm path \"\$p\" >/dev/null 2>&1 && { cmd appops set \"\$p\" GET_INSTALLED_APPS ignore 2>/dev/null || true; cmd appops set --uid \"\$p\" GET_INSTALLED_APPS ignore 2>/dev/null || true; }; done"
-        }
-        if (prefs.getBoolean(PREF_PERSIST_COMMERCIAL_LAN, false)) {
-            val pkgs = COMMERCIAL_PRIVACY_PACKAGES.joinToString(" ")
-            cmds += "for p in $pkgs; do pm path \"\$p\" >/dev/null 2>&1 && { cmd appops set \"\$p\" ACCESS_LOCAL_NETWORK ignore 2>/dev/null || true; cmd appops set --uid \"\$p\" ACCESS_LOCAL_NETWORK ignore 2>/dev/null || true; }; done"
-        }
-        if (prefs.getBoolean(PREF_PERSIST_MOTION_SENSOR, false)) {
-            val pkgs = COMMERCIAL_PRIVACY_PACKAGES.joinToString(" ")
-            cmds += "for p in $pkgs; do pm path \"\$p\" >/dev/null 2>&1 && { cmd appops set \"\$p\" DIRECTION_SENSORS ignore 2>/dev/null || true; cmd appops set --uid \"\$p\" DIRECTION_SENSORS ignore 2>/dev/null || true; }; done"
-        }
     }
     if (prefs.getBoolean(PREF_PERSIST_BG_LOC, false)) {
         cmds += buildBgLocationTightenedCmd(true)
     }
     return cmds.joinToString("\n")
-}
-
-private fun listAllThirdPartyPackages(selfPackage: String): List<String>? {
-    val raw = runRoot("pm list packages -3 2>/dev/null") ?: return null
-    return raw.lineSequence()
-        .map { it.removePrefix("package:").trim() }
-        .filter { it.isNotEmpty() && it != selfPackage }
-        .toList()
-}
-
-private fun applyGlobalClipboardBlocked(ctx: Context, block: Boolean): Boolean {
-    val prefs = ctx.settingsPrefs()
-    return if (block) {
-        val pkgs = listAllThirdPartyPackages(ctx.packageName) ?: return false
-        if (pkgs.isEmpty()) return true
-        val cmd = pkgs.joinToString("; ") { p ->
-            "cmd appops set '$p' READ_CLIPBOARD ignore 2>/dev/null || true"
-        }
-        val ok = runRoot(cmd) != null
-        if (ok) prefs.edit().putStringSet(PREF_GLOBAL_CLIPBOARD_BLOCKED_PKGS, pkgs.toSet()).apply()
-        ok
-    } else {
-        val saved = prefs.getStringSet(PREF_GLOBAL_CLIPBOARD_BLOCKED_PKGS, emptySet()).orEmpty()
-        val pkgs = if (saved.isNotEmpty()) saved.toList() else (listAllThirdPartyPackages(ctx.packageName) ?: return false)
-        val cmd = pkgs.joinToString("; ") { p ->
-            "cmd appops set '$p' READ_CLIPBOARD default 2>/dev/null || true"
-        }
-        val ok = runRoot(cmd) != null
-        if (ok) prefs.edit().remove(PREF_GLOBAL_CLIPBOARD_BLOCKED_PKGS).apply()
-        ok
-    }
 }
 
 @Composable
@@ -924,12 +728,6 @@ internal fun PrivacyProtectionScreen(
                                                 runAction { applySystemTelemetryDisabled(ctx, true) }
                                             PrivacyQuickFix.ENABLE_PRIVACY_HOSTS ->
                                                 runAction { applyPrivacyHostsModule(ctx, true) }
-                                            PrivacyQuickFix.BLOCK_COMMERCIAL_APP_LIST ->
-                                                runAction { applyCommercialAppOp(ctx, "GET_INSTALLED_APPS", PREF_PERSIST_COMMERCIAL_APPLIST, true) }
-                                            PrivacyQuickFix.BLOCK_COMMERCIAL_LAN ->
-                                                runAction { applyCommercialAppOp(ctx, "ACCESS_LOCAL_NETWORK", PREF_PERSIST_COMMERCIAL_LAN, true) }
-                                            PrivacyQuickFix.RESTRICT_MOTION_SENSORS ->
-                                                runAction { applyMotionSensorsBlocked(ctx, true) }
                                             PrivacyQuickFix.NONE -> Unit
                                         }
                                     }
@@ -946,7 +744,7 @@ internal fun PrivacyProtectionScreen(
 
             item {
                 val enabled = current?.hasRoot == true && !busy
-                SettingsCard(bottomGap = 0.dp) {
+                SettingsCard {
                     if (current?.carrierInstalledCount != 0) {
                         SettingsSwitchPreference(
                             checked = current != null && current.carrierActiveCount == 0,
@@ -980,44 +778,7 @@ internal fun PrivacyProtectionScreen(
                             enabled = enabled,
                         )
                     }
-                    if (current?.commercialInstalledCount != 0) {
-                        SettingsItemDivider()
-                        SettingsSwitchPreference(
-                            checked = current != null && current.commercialAppListOpenCount == 0,
-                            onCheckedChange = { target ->
-                                runAction { applyCommercialAppOp(ctx, "GET_INSTALLED_APPS", PREF_PERSIST_COMMERCIAL_APPLIST, target) }
-                            },
-                            title = stringResource(R.string.privacy_sw_applist_title),
-                            enabled = enabled,
-                        )
-                        SettingsItemDivider()
-                        SettingsSwitchPreference(
-                            checked = current != null && current.commercialLanOpenCount == 0,
-                            onCheckedChange = { target ->
-                                runAction { applyCommercialAppOp(ctx, "ACCESS_LOCAL_NETWORK", PREF_PERSIST_COMMERCIAL_LAN, target) }
-                            },
-                            title = stringResource(R.string.privacy_sw_lan_title),
-                            enabled = enabled,
-                        )
-                    }
-                    if (current?.motionSensorInstalledCount != 0) {
-                        SettingsItemDivider()
-                        SettingsSwitchPreference(
-                            checked = current != null && current.motionSensorAllowedCount == 0,
-                            onCheckedChange = { target -> runAction { applyMotionSensorsBlocked(ctx, target) } },
-                            title = stringResource(R.string.privacy_sw_motion_sensor_title),
-                            enabled = enabled,
-                        )
-                    }
-                    SettingsItemDivider()
-                    SettingsSwitchPreference(
-                        checked = current?.globalClipboardBlocked == true,
-                        onCheckedChange = { target -> runAction { applyGlobalClipboardBlocked(ctx, target) } },
-                        title = stringResource(R.string.privacy_sw_global_clip_title),
-                        enabled = enabled,
-                    )
                 }
-                CommercialAppsDisclosureFooter()
             }
 
             item { SettingsSmallTitle(text = stringResource(R.string.privacy_opt_group_aggressive)) }

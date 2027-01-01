@@ -62,14 +62,8 @@
     <string name="battery_sw_aon_title">关闭已卸载 AON 残余感知规则</string>
     <string name="battery_sw_smart5g_title">息屏自动回落 4G（智能 5G）</string>
     <string name="battery_opt_group_aggressive">强力省电方案（慎用）</string>
-    <string name="battery_agg_wakelock_title">禁用全部三方唤醒锁</string>
-    <string name="battery_agg_wakelock_sub">禁止三方后台唤醒 CPU，关闭可恢复</string>
-    <string name="battery_agg_doze_wl_title">禁用 Doze 白名单</string>
-    <string name="battery_agg_doze_wl_sub">移出全部用户白名单，关闭自动恢复</string>
     <string name="battery_agg_deep_doze_title">息屏极速深度休眠</string>
     <string name="battery_agg_deep_doze_sub">息屏 1 分钟跳过检测直入深度 Doze</string>
-    <string name="battery_agg_bg_restrict_title">严格限制三方后台运行</string>
-    <string name="battery_agg_bg_restrict_sub">退后台即限流，可能延迟通知与推送</string>
     <string name="battery_agg_standby_title">启用强制应用待机模式</string>
     <string name="battery_agg_standby_sub">强力压低非前台应用待机调度权重</string>
     <string name="privacy_opt_title">隐私防护</string>
@@ -100,15 +94,6 @@
     <string name="privacy_scan_dns_ok_dot">系统私人 DNS 加密过滤已启用</string>
     <string name="privacy_scan_dns_warn">未检测到隐私 Hosts 或私人 DNS</string>
     <string name="privacy_scan_dns_warn_mod">隐私 Hosts 模块未启用，点击挂载</string>
-    <string name="privacy_scan_applist_title">商业应用列表读取</string>
-    <string name="privacy_scan_applist_ok">常见商业应用读取列表均已拦截</string>
-    <string name="privacy_scan_applist_warn">%1$d 个常见商业应用可读取应用列表</string>
-    <string name="privacy_scan_lan_title">商业应用局域网探测</string>
-    <string name="privacy_scan_lan_ok">常见商业应用局域网扫描已拦截</string>
-    <string name="privacy_scan_lan_warn">%1$d 个常见商业应用可扫描局域网</string>
-    <string name="privacy_scan_sensor_title">商业应用动作传感器</string>
-    <string name="privacy_scan_sensor_ok">已禁止读取加速度计与陀螺仪</string>
-    <string name="privacy_scan_sensor_warn">%1$d 个应用已放行，可能高频采样</string>
     <string name="privacy_sw_carrier_title">卸载三大运营商自注册遥测包</string>
     <string name="privacy_sw_sys_title">关闭系统遥测与上传</string>
     <string name="privacy_sw_sys_sub">关闭崩溃上报、体验计划与 APK 上传</string>
@@ -119,10 +104,4 @@
     <string name="privacy_sw_hosts_sub">挂载 Hosts 拦截遥测与云控域名</string>
     <string name="privacy_sw_loc_title">禁用后台定位与离线查找</string>
     <string name="privacy_sw_loc_sub">可能影响查找手机定位时效</string>
-    <string name="privacy_sw_applist_title">禁止常见商业应用读取应用列表</string>
-    <string name="privacy_sw_lan_title">禁止常见商业应用扫描局域网</string>
-    <string name="privacy_sw_motion_sensor_title">禁止常见商业应用读取动作传感器</string>
-    <string name="privacy_sw_global_clip_title">全局禁止三方后台读取剪贴板</string>
-    <string name="privacy_commercial_apps_prefix">为简化处理，常见商业应用仅包含 </string>
-    <string name="privacy_commercial_apps_suffix">；其它需求可在系统隐私设置中控制</string>
 </resources>

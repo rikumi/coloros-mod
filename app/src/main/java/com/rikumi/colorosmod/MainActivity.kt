@@ -154,6 +154,7 @@ class MainActivity : ComponentActivity() {
         }
         SystemFontStore.migrateEmojiChoice(this)
         restoreRemovedThemeColor(this)
+        repairRemovedThirdPartyOpsAsync(this)
         if (listenerRegistered.compareAndSet(false, true)) {
             XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
                 override fun onServiceBind(service: XposedService) {
