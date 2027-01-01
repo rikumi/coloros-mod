@@ -13,6 +13,9 @@ import android.content.res.Resources;
 import android.database.ContentObserver;
 import android.database.Cursor;
 import android.graphics.drawable.Drawable;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -94,9 +97,9 @@ public final class AncTileHooks {
 
     // 切模式后的回显刷新时机(ms): 欢律写耳机是异步的, 一次太快、一次兜底。
     private static final long[] REFRESH_DELAYS = {600L, 1800L};
-    // 兜底轮询间隔(ms): 蓝牙断连等活动没有 provider 通知, 只能靠它收尾。
-    private static final long POLL_INTERVAL_MS = 5000L;
-    // 主线程同步查询的最小间隔(ms), 避免反复展开控制中心时每次都跨进程查欢律。
+    // 蓝牙耳机刚连上时欢律 SPP 可能晚于 A2DP 就绪, 延迟补查两次。
+    private static final long[] CONNECT_REFRESH_DELAYS = {1500L, 4000L};
+    // 音量面板按需触发后台同步查询的最小间隔(ms), 避免短时间内重复跨进程查欢律。
     private static final long SYNC_QUERY_THROTTLE_MS = 3000L;
     // 三段式点击后抑制蓝牙开关的窗口(ms): 只覆盖同一串调用链, 不会误伤别处的蓝牙操作。
     private static final long BT_TOGGLE_SUPPRESS_MS = 800L;
@@ -122,14 +125,22 @@ public final class AncTileHooks {
     private static volatile Handler sMain;
     private static volatile ExecutorService sWorker;
     private static volatile ContentObserver sObserver;
+    private static volatile AudioManager sAudioManager;
+    private static volatile AudioDeviceCallback sAudioCallback;
 
     private static volatile boolean sObserverDetachedForHotReload;
+    private static volatile boolean sAudioCallbackDetachedForHotReload;
     private static final int OBSERVER_ROLLBACK_MAX_ATTEMPTS = 4;
     private static final long OBSERVER_ROLLBACK_BASE_DELAY_MS = 250L;
     private static int sObserverRollbackAttempts;
     private static Runnable sObserverRollbackRetry;
-    private static volatile Thread sPollThread;
+    private static volatile Thread sInitThread;
     private static volatile boolean sActive;
+    private static final Runnable sDelayedRefreshTask = new Runnable() {
+        @Override public void run() {
+            submitRefresh();
+        }
+    };
     private static volatile int[] sIconIds;
     private static volatile int[] sLottieIds;
 
@@ -175,6 +186,7 @@ public final class AncTileHooks {
                                         param.thisObject, "aboveThreshold");
                                 sVolumeAboveThreshold = Boolean.TRUE.equals(above);
                                 applyVolumeIcon(view);
+                                maybeScheduleOnDemandRefresh();
                             } catch (Throwable t) {
                                 log("anc: volume icon fail: " + t);
                             }
@@ -209,12 +221,12 @@ public final class AncTileHooks {
                     + Log.getStackTraceString(t));
         }
 
-        // 6. 状态源: 后台线程轮询欢律 + ContentObserver 近实时回显。
+        // 6. 状态源: AudioDeviceCallback 监听蓝牙音频连接 + ContentObserver 近实时回显。
         startInitThread();
     }
 
     private static synchronized void startInitThread() {
-        Thread current = sPollThread;
+        Thread current = sInitThread;
         if (current != null && current.isAlive()) return;
         sActive = true;
         Thread thread = new Thread(new Runnable() {
@@ -232,9 +244,9 @@ public final class AncTileHooks {
                 try { init(ctx); }
                 catch (Throwable t) { log("anc init fail: " + t); }
             }
-        }, "ColorOSMod-Anc");
+        }, "ColorOSMod-AncInit");
         thread.setDaemon(true);
-        sPollThread = thread;
+        sInitThread = thread;
         thread.start();
     }
 
@@ -259,9 +271,7 @@ public final class AncTileHooks {
             ContentObserver observer = new ContentObserver(sMain) {
                 @Override
                 public void onChange(boolean selfChange, Uri uri) {
-                    submit(new Runnable() {
-                        @Override public void run() { refresh(); }
-                    });
+                    submitRefresh();
                 }
             };
             ctx.getContentResolver().registerContentObserver(
@@ -271,41 +281,60 @@ public final class AncTileHooks {
             log("anc: register observer fail: " + t);
         }
 
-        log("anc: inited");
-        while (sActive) {
-            try {
-                refresh();
-            } catch (Throwable t) {
-                log("anc tick error: " + t);
-            }
-            if (!sActive) break;
-            try {
-                Thread.sleep(POLL_INTERVAL_MS);
-            } catch (InterruptedException ignored) {
+        try {
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                AudioDeviceCallback callback = new AudioDeviceCallback() {
+                    @Override
+                    public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+                        if (!containsBluetoothAudioDevice(addedDevices)) return;
+                        scheduleConnectRefreshes();
+                    }
 
-                if (!sActive) break;
+                    @Override
+                    public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+                        if (!containsBluetoothAudioDevice(removedDevices)) return;
+                        if (!hasBluetoothAudioOutput(sContext)) {
+                            cancelPendingRefreshes();
+                            clearStateIfNeeded();
+                        } else {
+                            submitRefresh();
+                        }
+                    }
+                };
+                am.registerAudioDeviceCallback(callback, sMain);
+                sAudioManager = am;
+                sAudioCallback = callback;
             }
+        } catch (Throwable t) {
+            log("anc: register audio device callback fail: " + t);
+        }
+
+        log("anc: inited");
+        if (sActive && hasBluetoothAudioOutput(ctx)) {
+            submitRefresh();
         }
     }
 
     public static boolean canHotReload() {
 
-        if (sObserverDetachedForHotReload) {
-            log("anc observer rollback still pending, rejecting reload");
+        if (sObserverDetachedForHotReload || sAudioCallbackDetachedForHotReload) {
+            log("anc listener rollback still pending, rejecting reload");
             return false;
         }
         sActive = false;
-        Thread poll = sPollThread;
-        if (poll != null && poll.isAlive()) {
-            poll.interrupt();
+        cancelPendingRefreshes();
+        Thread initThread = sInitThread;
+        if (initThread != null && initThread.isAlive()) {
+            initThread.interrupt();
             try {
-                poll.join(1500L);
+                initThread.join(1500L);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 cancelHotReloadPreflight();
                 return false;
             }
-            if (poll.isAlive()) {
+            if (initThread.isAlive()) {
                 cancelHotReloadPreflight();
                 return false;
             }
@@ -344,62 +373,77 @@ public final class AncTileHooks {
                 return false;
             }
         }
+        AudioManager am = sAudioManager;
+        AudioDeviceCallback audioCallback = sAudioCallback;
+        if (am != null && audioCallback != null && !sAudioCallbackDetachedForHotReload) {
+            try {
+                am.unregisterAudioDeviceCallback(audioCallback);
+                sAudioCallbackDetachedForHotReload = true;
+            } catch (Throwable t) {
+                log("anc hot reload audio callback preflight failed: " + t);
+                cancelHotReloadPreflight();
+                return false;
+            }
+        }
         return true;
     }
 
     public static synchronized void cancelHotReloadPreflight() {
-        restoreObserverAfterHotReloadPreflight();
+        restoreListenersAfterHotReloadPreflight();
         if (sActive) return;
         sActive = true;
-        Thread current = sPollThread;
-        if (current != null && current.isAlive()) return;
         if (sContext == null || sWorker == null || sMain == null) {
             // Preflight may happen before initialization reached init(); full init is safe only then.
             startInitThread();
             return;
         }
-        Thread thread = new Thread(new Runnable() {
-            @Override public void run() {
-                while (sActive) {
-                    try { refresh(); }
-                    catch (Throwable t) { log("anc tick error: " + t); }
-                    if (!sActive) break;
-                    try {
-                        Thread.sleep(POLL_INTERVAL_MS);
-                    } catch (InterruptedException ignored) {
-                        if (!sActive) break;
-                    }
-                }
-            }
-        }, "ColorOSMod-Anc");
-        thread.setDaemon(true);
-        sPollThread = thread;
-        thread.start();
+        if (hasBluetoothAudioOutput(sContext)) {
+            submitRefresh();
+        }
     }
 
-    private static void restoreObserverAfterHotReloadPreflight() {
-        if (!sObserverDetachedForHotReload) {
-            cancelObserverRollbackRetry();
-            return;
-        }
-        ContentObserver observer = sObserver;
-        Context context = sContext;
-        try {
-            if (observer == null || context == null) {
-                throw new IllegalStateException("observer rollback target unavailable");
+    private static void restoreListenersAfterHotReloadPreflight() {
+        boolean failed = false;
+        if (sObserverDetachedForHotReload) {
+            ContentObserver observer = sObserver;
+            Context context = sContext;
+            try {
+                if (observer == null || context == null) {
+                    throw new IllegalStateException("observer rollback target unavailable");
+                }
+                context.getContentResolver().registerContentObserver(
+                        Uri.parse("content://" + MELODY_AUTHORITY), true, observer);
+                sObserverDetachedForHotReload = false;
+            } catch (Throwable t) {
+                failed = true;
+                log("anc hot reload observer rollback failed: " + t);
             }
-            context.getContentResolver().registerContentObserver(
-                    Uri.parse("content://" + MELODY_AUTHORITY), true, observer);
-            sObserverDetachedForHotReload = false;
-            cancelObserverRollbackRetry();
-        } catch (Throwable t) {
-            log("anc hot reload observer rollback failed: " + t);
+        }
+        if (sAudioCallbackDetachedForHotReload) {
+            AudioManager am = sAudioManager;
+            AudioDeviceCallback audioCallback = sAudioCallback;
+            Handler main = sMain;
+            try {
+                if (am == null || audioCallback == null || main == null) {
+                    throw new IllegalStateException("audio callback rollback target unavailable");
+                }
+                am.registerAudioDeviceCallback(audioCallback, main);
+                sAudioCallbackDetachedForHotReload = false;
+            } catch (Throwable t) {
+                failed = true;
+                log("anc hot reload audio callback rollback failed: " + t);
+            }
+        }
+        if (failed) {
             scheduleObserverRollbackRetry();
+        } else {
+            cancelObserverRollbackRetry();
         }
     }
 
     private static void scheduleObserverRollbackRetry() {
-        if (!sObserverDetachedForHotReload || sObserverRollbackRetry != null
+        if ((!sObserverDetachedForHotReload && !sAudioCallbackDetachedForHotReload)
+                || sObserverRollbackRetry != null
                 || sObserverRollbackAttempts >= OBSERVER_ROLLBACK_MAX_ATTEMPTS) return;
         Handler main = sMain;
         if (main == null) return;
@@ -409,7 +453,7 @@ public final class AncTileHooks {
                 synchronized (AncTileHooks.class) {
                     if (sObserverRollbackRetry != this) return;
                     sObserverRollbackRetry = null;
-                    restoreObserverAfterHotReloadPreflight();
+                    restoreListenersAfterHotReloadPreflight();
                 }
             }
         };
@@ -473,15 +517,19 @@ public final class AncTileHooks {
     public static synchronized void cleanupForHotReload() {
         sActive = false;
         cancelObserverRollbackRetry();
-        // The provider observer was detached during the rollback-safe preflight.
+        cancelPendingRefreshes();
+        // The provider observer and audio callback were detached during the rollback-safe preflight.
         sObserverDetachedForHotReload = false;
+        sAudioCallbackDetachedForHotReload = false;
         ExecutorService worker = sWorker;
         if (worker != null) {
             try { worker.shutdownNow(); }
             catch (Throwable t) { log("anc hot reload worker cleanup failed: " + t); }
         }
-        sPollThread = null;
+        sInitThread = null;
         sObserver = null;
+        sAudioManager = null;
+        sAudioCallback = null;
         sWorker = null;
         if (sMain != null) {
             try { sMain.removeCallbacksAndMessages(null); }
@@ -516,16 +564,97 @@ public final class AncTileHooks {
         if (sActive && w != null && !w.isShutdown()) w.execute(r);
     }
 
+    private static void submitRefresh() {
+        submit(new Runnable() {
+            @Override public void run() {
+                try {
+                    refresh();
+                } catch (Throwable t) {
+                    log("anc refresh error: " + t);
+                }
+            }
+        });
+    }
+
+    private static void scheduleConnectRefreshes() {
+        submitRefresh();
+        Handler main = sMain;
+        if (main == null || !sActive) return;
+        main.removeCallbacks(sDelayedRefreshTask);
+        for (long delayMs : CONNECT_REFRESH_DELAYS) {
+            main.postDelayed(sDelayedRefreshTask, delayMs);
+        }
+    }
+
+    private static void cancelPendingRefreshes() {
+        Handler main = sMain;
+        if (main != null) main.removeCallbacks(sDelayedRefreshTask);
+    }
+
+    private static void maybeScheduleOnDemandRefresh() {
+        if (!sActive || sState != null || sContext == null) return;
+        if (!readBool(KEY_ANC_TILE_ENABLED, false)) return;
+        if (!hasBluetoothAudioOutput(sContext)) return;
+        long now = SystemClock.elapsedRealtime();
+        if (sLastSyncQueryMs != 0L && now - sLastSyncQueryMs < SYNC_QUERY_THROTTLE_MS) return;
+        sLastSyncQueryMs = now;
+        submitRefresh();
+    }
+
+    private static boolean isBluetoothAudioDevice(AudioDeviceInfo device) {
+        if (device == null || !device.isSink()) return false;
+        int type = device.getType();
+        return type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                || type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                || type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+                || type == AudioDeviceInfo.TYPE_BLE_BROADCAST
+                || type == AudioDeviceInfo.TYPE_HEARING_AID;
+    }
+
+    private static boolean containsBluetoothAudioDevice(AudioDeviceInfo[] devices) {
+        if (devices == null) return false;
+        for (AudioDeviceInfo d : devices) {
+            if (isBluetoothAudioDevice(d)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasBluetoothAudioOutput(Context ctx) {
+        AudioManager am = sAudioManager;
+        if (am == null && ctx != null) {
+            am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        }
+        if (am == null) return false;
+        try {
+            AudioDeviceInfo[] outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+            return containsBluetoothAudioDevice(outputs);
+        } catch (Throwable t) {
+            log("anc: check bluetooth audio output fail: " + t);
+            return false;
+        }
+    }
+
+    private static void clearStateIfNeeded() {
+        if (sState != null || sTargetType != null) {
+            sState = null;
+            sTargetType = null;
+            log("anc: state -> null target=null");
+            notifyVolumeIcon();
+        }
+    }
+
     private static void refresh() {
         if (!readBool(KEY_ANC_TILE_ENABLED, false)) {
-            if (sState != null) {
-                sState = null;
-                notifyVolumeIcon();
-            }
+            clearStateIfNeeded();
+            return;
+        }
+        if (!hasBluetoothAudioOutput(sContext)) {
+            clearStateIfNeeded();
             return;
         }
         State st = queryState();
         State old = sState;
+        if (old == null && st == null) return;
         if (old != null && st != null && st.signature().equals(old.signature())) return;
         sState = st;
 
@@ -539,8 +668,9 @@ public final class AncTileHooks {
 
     private static void notifyVolumeIcon() {
         final Object view = sVolumeIconRef.get();
-        if (view == null) return;
-        sMain.post(new Runnable() {
+        Handler main = sMain;
+        if (view == null || main == null) return;
+        main.post(new Runnable() {
             @Override
             public void run() {
                 applyVolumeIcon(view);

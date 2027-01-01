@@ -15,6 +15,7 @@ import android.media.session.PlaybackState;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
@@ -664,9 +665,22 @@ public final class StatusBarLyricHooks {
         }
     }
 
+    private static boolean isScreenInteractive() {
+        View root = sStatusBarRoot;
+        Context ctx = root != null ? root.getContext() : sAppContext;
+        if (ctx == null) return true;
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            return pm == null || pm.isInteractive();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
     private static void checkThirdPartyOverlayNow() {
         long version = ++sOverlayQueryVersion;
         if (!sGenerationActive || sListenersPreparedForHotReload) return;
+        if (!isScreenInteractive()) return;
         Rect bounds = readBool(KEY_STATUSBAR_LYRIC_AVOID_THIRD_PARTY_ENABLED, false)
                 ? statusBarBounds() : null;
         if (bounds == null) {
