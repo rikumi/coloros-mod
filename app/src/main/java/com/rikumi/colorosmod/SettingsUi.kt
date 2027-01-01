@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,11 +43,17 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.Shape
@@ -61,9 +68,15 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -94,6 +107,8 @@ import io.github.suqi8.coui.kmp.basic.Switch
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextButton
 import io.github.suqi8.coui.kmp.basic.TextField
+import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.basic.ArrowRight
 import io.github.suqi8.coui.kmp.popup.WindowDropdownPopup
 import io.github.suqi8.coui.kmp.preference.ArrowPreference
 import io.github.suqi8.coui.kmp.preference.SwitchPreference
@@ -200,18 +215,100 @@ fun SettingsStatusBar() {
 
 
 @Composable
+internal fun SettingsOutlineTag(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor = COUITheme.colorScheme.onSurface.copy(alpha = 0.46f)
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val textStyle = remember {
+        TextStyle(
+            fontSize = 9.5.sp,
+            lineHeight = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.4.sp,
+            platformStyle = PlatformTextStyle(includeFontPadding = false),
+        )
+    }
+    val layoutResult = remember(text, textStyle, textMeasurer) {
+        textMeasurer.measure(text = text, style = textStyle, maxLines = 1)
+    }
+    val hPad = 4.5.dp
+    val vPad = 1.5.dp
+    val tagWidth = with(density) { layoutResult.size.width.toDp() } + hPad * 2
+    val tagHeight = with(density) { layoutResult.size.height.toDp() } + vPad * 2
+    Box(
+        modifier = modifier
+            .size(width = tagWidth, height = tagHeight)
+            .semantics { contentDescription = text }
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawBehind {
+                val radius = 3.5.dp.toPx()
+                drawRoundRect(
+                    color = bgColor,
+                    cornerRadius = CornerRadius(radius, radius),
+                )
+                drawText(
+                    textLayoutResult = layoutResult,
+                    color = Color.Black,
+                    topLeft = Offset(
+                        x = (size.width - layoutResult.size.width) / 2f,
+                        y = (size.height - layoutResult.size.height) / 2f,
+                    ),
+                    blendMode = BlendMode.Clear,
+                )
+            },
+    )
+}
+
+@Composable
 fun SettingsTopAppBar(
     title: String,
     modifier: Modifier = Modifier,
     scrollBehavior: ScrollBehavior? = null,
     navigationIcon: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
+    titleTag: String? = null,
 ) {
-    SmallTopAppBar(
-        title = title, modifier = modifier, scrollBehavior = scrollBehavior,
-        navigationIcon = { navigationIcon?.invoke() }, actions = actions,
-        titlePadding = LocalSettingsTitlePadding.current,
-    )
+    if (titleTag == null) {
+        SmallTopAppBar(
+            title = title, modifier = modifier, scrollBehavior = scrollBehavior,
+            navigationIcon = { navigationIcon?.invoke() }, actions = actions,
+            titlePadding = LocalSettingsTitlePadding.current,
+        )
+    } else {
+        SmallTopAppBar(
+            title = "",
+            modifier = modifier,
+            scrollBehavior = scrollBehavior,
+            navigationIconPadding = if (navigationIcon == null) {
+                LocalSettingsTitlePadding.current
+            } else {
+                TopAppBarDefaults.NavigationIconPadding
+            },
+            navigationIcon = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (navigationIcon != null) {
+                        navigationIcon()
+                        Spacer(Modifier.width(TopAppBarDefaults.NavigationIconGap))
+                    }
+                    Text(
+                        text = title,
+                        color = COUITheme.colorScheme.onSurface,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    SettingsOutlineTag(text = titleTag)
+                }
+            },
+            actions = actions,
+            titlePadding = LocalSettingsTitlePadding.current,
+        )
+    }
 }
 
 // 项目分组间距与首页自定义内容共用的 COUI 卡片。
@@ -290,14 +387,56 @@ internal fun SettingsCategoryRow(
     modifier: Modifier = Modifier,
     developerConfirmedSubtitle: String? = null,
     selected: Boolean? = null,
+    titleTag: String? = null,
 ) {
-    ArrowPreference(
-        title = title, onClick = onClick,
-        modifier = modifier.then(if (selected != null) Modifier.semantics { this.selected = selected } else Modifier),
-        holdDownState = selected == true,
-        startAction = icon?.let { image -> { Icon(imageVector = image, contentDescription = null, modifier = Modifier.size(SETTINGS_CATEGORY_ICON_SIZE)) } },
-        endActions = { if (developerConfirmedSubtitle != null) Text(text = developerConfirmedSubtitle, color = settingsSummaryTextColor()) },
-    )
+    val rowModifier = modifier.then(if (selected != null) Modifier.semantics { this.selected = selected } else Modifier)
+    val startSlot: (@Composable () -> Unit)? = icon?.let { image ->
+        { Icon(imageVector = image, contentDescription = null, modifier = Modifier.size(SETTINGS_CATEGORY_ICON_SIZE)) }
+    }
+    if (titleTag == null) {
+        ArrowPreference(
+            title = title, onClick = onClick,
+            modifier = rowModifier,
+            holdDownState = selected == true,
+            startAction = startSlot,
+            endActions = { if (developerConfirmedSubtitle != null) Text(text = developerConfirmedSubtitle, color = settingsSummaryTextColor()) },
+        )
+    } else {
+        BasicComponent(
+            modifier = rowModifier,
+            onClick = onClick,
+            holdDownState = selected == true,
+            startAction = startSlot,
+            endActions = {
+                if (developerConfirmedSubtitle != null) {
+                    Text(text = developerConfirmedSubtitle, color = settingsSummaryTextColor())
+                    Spacer(Modifier.width(4.dp))
+                }
+                Icon(
+                    imageVector = COUIIcons.Basic.ArrowRight,
+                    contentDescription = null,
+                    tint = COUITheme.colorScheme.onSurfaceVariantActions,
+                    modifier = Modifier
+                        .size(width = 12.dp, height = 24.dp)
+                        .align(Alignment.CenterVertically),
+                )
+            },
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    style = COUITheme.textStyles.headline1,
+                    fontWeight = FontWeight.Medium,
+                    color = BasicComponentDefaults.titleColor().color,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(6.dp))
+                SettingsOutlineTag(text = titleTag)
+            }
+        }
+    }
 }
 
 internal data class HomeBannerInfo(val style: Int, val model: String, val system: String?)

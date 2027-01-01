@@ -186,13 +186,20 @@ class MainActivity : ComponentActivity() {
                 val accent = rememberColorOSAccent(context)
                 COUITheme(
                     controller = remember(accent) {
+                        val disabledAccent = accent.copy(alpha = 0.38f)
                         ThemeController(
                             colorSchemeMode = ColorSchemeMode.System,
                             lightColors = lightColorScheme(
-                                primary = accent
+                                primary = accent,
+                                disabledPrimary = disabledAccent,
+                                disabledPrimaryButton = disabledAccent,
+                                disabledPrimarySlider = disabledAccent,
                             ),
                             darkColors = darkColorScheme(
-                                primary = accent
+                                primary = accent,
+                                disabledPrimary = disabledAccent,
+                                disabledPrimaryButton = disabledAccent,
+                                disabledPrimarySlider = disabledAccent,
                             ),
                         )
                     },
@@ -1003,6 +1010,8 @@ private fun DetailPane(
     when (targetId) {
         ABOUT_PAGE -> AboutScreen(onBack = { navigate(null) }, onOpenLicenses = { navigate(LICENSES_PAGE) },
             showBack = showBack, onSettingsImported = onItemChanged)
+        BATTERY_OPT_PAGE -> BatteryOptimizationScreen(onBack = { navigate(null) }, showBack = showBack)
+        PRIVACY_PROTECT_PAGE -> PrivacyProtectionScreen(onBack = { navigate(null) }, showBack = showBack)
         LICENSES_PAGE -> OpenSourceScreen(onBack = { navigate(ABOUT_PAGE) })
         HIDDEN_LAUNCHER_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("hidden_apps") })
         ROOT_ENV_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("hidden_apps") }, rootEnvApps = true)
@@ -1130,6 +1139,22 @@ private fun HomeScreen(
             }
             item(key = ABOUT_PAGE) {
                 SettingsCard {
+                    SettingsCategoryRow(
+                        icon = BatteryOptCategoryIcon,
+                        title = ctx.getString(R.string.battery_opt_title),
+                        onClick = { onOpenCategory(BATTERY_OPT_PAGE) },
+                        selected = selectedCategoryId?.let { it == BATTERY_OPT_PAGE },
+                        titleTag = "BETA",
+                    )
+                    SettingsItemDivider(startInset = SETTINGS_CATEGORY_TEXT_START)
+                    SettingsCategoryRow(
+                        icon = PrivacyProtectCategoryIcon,
+                        title = ctx.getString(R.string.privacy_opt_title),
+                        onClick = { onOpenCategory(PRIVACY_PROTECT_PAGE) },
+                        selected = selectedCategoryId?.let { it == PRIVACY_PROTECT_PAGE },
+                        titleTag = "BETA",
+                    )
+                    SettingsItemDivider(startInset = SETTINGS_CATEGORY_TEXT_START)
                     SettingsCategoryRow(
                         icon = COUIIcons.Info,
                         title = ctx.getString(R.string.about_title),

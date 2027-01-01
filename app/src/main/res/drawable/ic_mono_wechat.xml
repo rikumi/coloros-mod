@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Source: Lawnicons (Apache-2.0, https://github.com/LawnchairLauncher/lawnicons) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="192"
+    android:viewportHeight="192">
+    <path
+        android:pathData="M57 68a4 4 0 1 0 0-8 4 4 0 0 0 0 8m32 0a4 4 0 1 0 0-8 4 4 0 0 0 0 8m20 43a4 4 0 0 0 2.828-1.172 3.995 3.995 0 0 0 0-5.656 3.995 3.995 0 0 0-5.656 0 3.995 3.995 0 0 0 0 5.656A4 4 0 0 0 109 111m32 0a4 4 0 0 0 2.828-1.172 3.995 3.995 0 0 0 0-5.656 3.995 3.995 0 0 0-5.656 0 3.995 3.995 0 0 0 0 5.656A4 4 0 0 0 141 111"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M128 79.859c0-24.801-23.705-44.86-53-44.86S22 54.929 22 79.73a42.74 42.74 0 0 0 5.886 20.254 42.9 42.9 0 0 0 14.864 14.994l-7.902 16.021 18.309-10.446a60.9 60.9 0 0 0 21.842 4.038 63 63 0 0 0 6.425-.385M170 115.291c0-19.25-20.122-35.292-45-35.292-24.879 0-45 16.042-45 35.292s20.122 35.292 45 35.292a56 56 0 0 0 15.107-2.054l17.036 8.47-5.336-13.411a33.5 33.5 0 0 0 12.911-11.705A33.45 33.45 0 0 0 170 115.291"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="12"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

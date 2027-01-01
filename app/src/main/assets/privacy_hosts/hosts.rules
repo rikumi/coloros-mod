@@ -1,0 +1,154 @@
+# ColorOS 国内版隐私与遥测域名屏蔽清单
+# 来源：D:\Android\Oplus\X8s\PRIVACY_TELEMETRY_AUDIT_GUIDE.md
+# 格式：每行一条 `0.0.0.0 <域名>`；行首加 `#` 可快速注释放行。
+# 修改后无需重启，可在 KernelSU 管理器中点击本模块的「操作 / Action」即时重载。
+#
+# 说明：
+# 1. hosts 仅支持精确主机名匹配，无法使用通配符（如 *.oppomobile.com）。
+# 2. 原报告中的 `*.ctautoregist.*` 为两端通配符，无法写入 hosts，请配合卸载
+#    com.coloros.regservice 或在 Private DNS / FlClash 规则中拦截。
+# 3. 本清单分为两部分：
+#    [第一部分] 原审计报告中各条规则对应的精确基域名（以及原精确域名）
+#    [第二部分] 针对原报告通配符规则补充的 ColorOS 国内版高频已知精确子域名
+# 4. 必留放行项（未收入本清单）：运营商 IMS P-CSCF、局域网网段、
+#    heytap.health（穿戴同步）、系统天气、欢太账号登录（id.heytap.com 等）。
+
+# ==============================================================================
+# 第一部分：审计报告原规则对应的精确主机名
+# ==============================================================================
+
+# --- 1. 埋点 / 统计 / 日志 / 广告（安全必拦） ---
+0.0.0.0 dc.oppomobile.com
+0.0.0.0 dcs.oppomobile.com
+0.0.0.0 stats.oppomobile.com
+0.0.0.0 data.oppomobile.com
+0.0.0.0 log.oppomobile.com
+0.0.0.0 theia.oppomobile.com
+0.0.0.0 onetrace.oppomobile.com
+0.0.0.0 data-cn.heytapmobi.com
+0.0.0.0 iot-log.heytapmobi.com
+0.0.0.0 stat.nearme.com.cn
+0.0.0.0 data.ads.oppomobile.com
+0.0.0.0 adsfs.oppomobile.com
+0.0.0.0 adx.ads.oppomobile.com
+0.0.0.0 bdapi-ads.realmemobile.com
+
+# --- 2. 云控 / 静默更新 / ROMUpdate / SAU ---
+# 提示：若需手动检查系统组件/OTA 更新，或发现主题/商店配置拉取异常，
+# 可临时在 KernelSU 中禁用本模块，或注释掉 conf/config/ifota/component-ota 相关行。
+0.0.0.0 romupdate.oppomobile.com
+0.0.0.0 sau.oppomobile.com
+0.0.0.0 cota.oppomobile.com
+0.0.0.0 rus.oppomobile.com
+0.0.0.0 conf.heytapmobile.com
+0.0.0.0 config.oppomobile.com
+0.0.0.0 component-ota-afs.coloros.com
+0.0.0.0 ifota.oppomobile.com
+
+# --- 3. 安全中心云查杀 / APK 校验（UID 1000 逻辑断网） ---
+0.0.0.0 safe.oppomobile.com
+0.0.0.0 safecenter.oppomobile.com
+0.0.0.0 sec.heytapmobi.com
+0.0.0.0 anti.oppomobile.com
+0.0.0.0 scan.oppomobile.com
+
+# --- 4. 运营商 / 设备自注册（UID 1001 / DMYK） ---
+0.0.0.0 dmyk.richinfo.cn
+0.0.0.0 dm.richinfo.cn
+0.0.0.0 reg.oppomobile.com
+0.0.0.0 device.oppomobile.com
+
+# --- 5. OAID 广告标识（放行 openid.* 以免影响正常 OpenID 业务） ---
+# 0.0.0.0 openid.heytapmobi.com
+0.0.0.0 oaid.heytapmobi.com
+
+# --- 6. 百度定位 SDK（防止 com.oplus.location 上报） ---
+# 提示：如果你日常使用「百度地图 App」，请注释掉下面两行以免影响其网络定位。
+0.0.0.0 loc.map.baidu.com
+0.0.0.0 ofloc.map.baidu.com
+
+# ==============================================================================
+# 第二部分：针对原报告通配符补充的 ColorOS 国内版常见高频精确子域
+# ==============================================================================
+
+# --- 埋点 / 统计 / 广告常见子域 ---
+0.0.0.0 api.dcs.oppomobile.com
+0.0.0.0 cn.dcs.oppomobile.com
+0.0.0.0 stat.dc.oppomobile.com
+0.0.0.0 dc-cn.heytapmobi.com
+0.0.0.0 dc.heytapmobi.com
+0.0.0.0 dcs-cn.heytapmobi.com
+0.0.0.0 stats.heytapmobi.com
+0.0.0.0 log-cn.heytapmobi.com
+0.0.0.0 stat.rom.coloros.com
+0.0.0.0 ck.ads.oppomobile.com
+0.0.0.0 uapi.ads.oppomobile.com
+0.0.0.0 api.ads.oppomobile.com
+0.0.0.0 bdapi.ads.oppomobile.com
+0.0.0.0 adsfs.heytapimage.com
+0.0.0.0 adx-cn.heytapmobi.com
+0.0.0.0 data.ads.heytapmobi.com
+
+# --- 云控 / SAU / ROMUpdate / 安全中心 / OAID / DMYK 常见子域 ---
+0.0.0.0 sau-update-cn.coloros.com
+0.0.0.0 rus-cn.heytapmobi.com
+0.0.0.0 conf-cn.heytapmobi.com
+0.0.0.0 config-cn.heytapmobi.com
+0.0.0.0 ifota-cn.heytapmobi.com
+0.0.0.0 cota-cn.heytapmobi.com
+0.0.0.0 sec-cn.heytapmobi.com
+0.0.0.0 safe-cn.heytapmobi.com
+# 0.0.0.0 openid-cn.heytapmobi.com
+0.0.0.0 oaid-cn.heytapmobi.com
+0.0.0.0 api.dmyk.richinfo.cn
+0.0.0.0 api.dm.richinfo.cn
+
+# ==============================================================================
+# 第三部分：ColorOS 15/16/17 实机抓取补齐的漏网遥测 / OBUS / 广告 / 云控域名
+# ==============================================================================
+
+# --- OBUS / DCS 数据总线与埋点配置 ---
+0.0.0.0 obus-cn.dc.heytapmobi.com
+0.0.0.0 obus-conf-cn.heytapmobi.com
+0.0.0.0 obus-dc2-cn.heytapmobi.com
+0.0.0.0 obus-dc10-cn.heytapmobi.com
+0.0.0.0 obus-dc1000-cn.heytapmobi.com
+0.0.0.0 obus-dc2007-cn.heytapmobi.com
+0.0.0.0 obus-dc2020-cn.heytapmobi.com
+0.0.0.0 obus-dc3012-cn.heytapmobi.com
+0.0.0.0 obus-dc10012-cn.heytapmobi.com
+0.0.0.0 obus-dc20058-cn.heytapmobi.com
+0.0.0.0 obus-dc20123-cn.heytapmobi.com
+0.0.0.0 obus-dc20157-cn.heytapmobi.com
+0.0.0.0 obus-dc136101-cn.heytapmobi.com
+0.0.0.0 obus-sg.dc.heytapmobile.com
+0.0.0.0 obus-in.dc.heytapmobile.com
+0.0.0.0 obus-dc-us.heytapmobile.com
+0.0.0.0 obus-dc-ru.heytapmobile.com
+0.0.0.0 obus-dc-eu.heytapmobile.com
+0.0.0.0 obus-conf-us.heytapmobile.com
+0.0.0.0 obus-conf-sg.heytapmobile.com
+0.0.0.0 obus-conf-ru.heytapmobile.com
+0.0.0.0 obus-conf-in.heytapmobile.com
+0.0.0.0 obus-conf-fr.heytapmobile.com
+
+# --- 行为追踪、体验日志、流量监控与 SAU 新后端 ---
+0.0.0.0 mdp-usertrace-cn.heytapmobi.com
+0.0.0.0 opex-service-cn.allawntech.com
+0.0.0.0 sau-server-cn.allawntech.com
+0.0.0.0 traffic-monitor-cn.allawntech.com
+0.0.0.0 survey.oppo.cn
+0.0.0.0 apisnd.heytapmobi.com
+0.0.0.0 acdp-conf-cn.heytapimage.com
+
+# --- 广告投放、点击计费与应用审核上报 ---
+0.0.0.0 ads-fuxi-cn.heytapmobi.com
+0.0.0.0 adx.ads.heytapmobi.com
+0.0.0.0 ck.ads.heytapmobi.com
+0.0.0.0 cm.ads.heytapmobi.com
+0.0.0.0 uapi.ads.heytapmobi.com
+0.0.0.0 b1-data.ads.heytapmobi.com
+0.0.0.0 cl-data.ads.heytapmobi.com
+0.0.0.0 bact.cpc.heytapmobi.com
+0.0.0.0 actcpc.heytapimage.com
+0.0.0.0 api-audit.heytapmobi.com

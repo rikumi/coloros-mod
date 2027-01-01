@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Source: Lawnicons (Apache-2.0, https://github.com/LawnchairLauncher/lawnicons) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="192"
+    android:viewportHeight="192">
+    <path
+        android:pathData="M30 85s14 3 20 14-28 49-28 49m98 10c46 4 50-26 50-58s-9-58-45-58-62 18-62 18 9-9 11-28"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="12"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M78 84c6-6 9-12 9-12m-2 6h53m-66 27h68m-33-24-1 55m29-2v-8s-33 17-53 17c-17 0-13-17-13-17"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="12"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M30.000,53.000a5.000,5.000 0 1,0 10.000,0a5.000,5.000 0 1,0 -10.000,0"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="10"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

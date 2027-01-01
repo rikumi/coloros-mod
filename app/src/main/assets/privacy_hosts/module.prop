@@ -1,0 +1,6 @@
+id=colorosmod_privacy_hosts
+name=ColorOS Mod Privacy Hosts
+version=1.0
+versionCode=1
+author=ColorOS Mod
+description=Systemless bind-mount hosts override to block ColorOS telemetry, ads, cloud config, and carrier reporting domains when enabled in ColorOS Mod.
