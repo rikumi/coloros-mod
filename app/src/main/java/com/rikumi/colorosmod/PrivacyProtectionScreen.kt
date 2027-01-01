@@ -38,9 +38,6 @@ import kotlinx.coroutines.withContext
 
 internal const val PRIVACY_PROTECT_PAGE = "privacy_protection"
 
-private const val PREF_DISABLED_CARRIER_PKGS = "privacy_disabled_carrier_pkgs"
-private const val PREF_DISABLED_VENDOR_PKGS = "privacy_disabled_vendor_pkgs"
-
 private const val PREF_PERSIST_SYS_TELEM = "privacy_opt_persist_sys_telem"
 private const val PREF_PERSIST_BG_LOC = "privacy_opt_persist_bg_loc"
 private const val PREF_PERSIST_VENDOR_BG = "privacy_opt_persist_vendor_bg"
@@ -114,7 +111,6 @@ private enum class PrivacyQuickFix {
     DISABLE_VENDOR_TELEMETRY,
     SUPPRESS_VENDOR_BG,
     DISABLE_SYSTEM_TELEMETRY_SETTINGS,
-    ENABLE_PRIVACY_HOSTS,
 }
 
 private data class PrivacyScanItem(
@@ -381,98 +377,54 @@ private fun buildPrivacyScanItems(ctx: Context, s: PrivacySnapshot): List<Privac
         PrivacyScanItem(
             id = "domain_block",
             title = ctx.getString(R.string.privacy_scan_dns_title),
-            summary = if (s.privacyHostsModuleInstalled) {
-                ctx.getString(R.string.privacy_scan_dns_warn_mod)
-            } else {
-                ctx.getString(R.string.privacy_scan_dns_warn)
-            },
+            summary = ctx.getString(R.string.privacy_scan_dns_warn),
             severity = BatteryScanSeverity.WARN,
-            quickFix = PrivacyQuickFix.ENABLE_PRIVACY_HOSTS,
         )
     }
     return items
 }
 
-private fun applyPackagesUninstallFirst(
-    ctx: Context,
-    prefKey: String,
-    packages: List<String>,
-    remove: Boolean,
-): Boolean {
-    val prefs = ctx.settingsPrefs()
-    return if (remove) {
-        val pkgs = packages.joinToString(" ")
-        val script = """
-            installed=$(pm list packages --user 0 2>/dev/null)
-            enabled=$(pm list packages -e --user 0 2>/dev/null)
-            changed=""
-            for p in $pkgs; do
-              if echo "${'$'}installed" | grep -qx "package:${'$'}p"; then
-                if pm uninstall --user 0 "${'$'}p" >/dev/null 2>&1; then
-                  changed="${'$'}changed ${'$'}p"
-                elif echo "${'$'}enabled" | grep -qx "package:${'$'}p"; then
-                  pm disable-user --user 0 "${'$'}p" >/dev/null 2>&1 && changed="${'$'}changed ${'$'}p"
-                fi
+private fun removePackagesUninstallFirst(packages: List<String>): Boolean {
+    val pkgs = packages.joinToString(" ")
+    val script = """
+        installed=$(pm list packages --user 0 2>/dev/null)
+        enabled=$(pm list packages -e --user 0 2>/dev/null)
+        for p in $pkgs; do
+          if echo "${'$'}installed" | grep -qx "package:${'$'}p"; then
+            if ! pm uninstall --user 0 "${'$'}p" >/dev/null 2>&1; then
+              if echo "${'$'}enabled" | grep -qx "package:${'$'}p"; then
+                pm disable-user --user 0 "${'$'}p" >/dev/null 2>&1 || true
               fi
-            done
-            echo "CHANGED=${'$'}changed"
-        """.trimIndent()
-        val raw = runRoot(script) ?: return false
-        val newlyChanged = raw.lineSequence()
-            .firstOrNull { it.startsWith("CHANGED=") }
-            ?.removePrefix("CHANGED=")
-            ?.split(' ')
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
-            .orEmpty()
-        if (newlyChanged.isNotEmpty()) {
-            val merged = prefs.getStringSet(prefKey, emptySet()).orEmpty() + newlyChanged
-            prefs.edit().putStringSet(prefKey, merged).apply()
-        }
-        true
-    } else {
-        val saved = prefs.getStringSet(prefKey, emptySet()).orEmpty()
-        val targets = if (saved.isNotEmpty()) saved.toList() else packages
-        val pkgs = targets.joinToString(" ")
-        val script = """
-            all_pkgs=$(pm list packages -u 2>/dev/null)
-            for p in $pkgs; do
-              if echo "${'$'}all_pkgs" | grep -qx "package:${'$'}p"; then
-                pm install-existing --user 0 "${'$'}p" >/dev/null 2>&1 || true
-                pm enable --user 0 "${'$'}p" >/dev/null 2>&1 || pm enable "${'$'}p" >/dev/null 2>&1 || true
-              fi
-            done
-        """.trimIndent()
-        val ok = runRoot(script) != null
-        if (ok) prefs.edit().remove(prefKey).apply()
-        ok
-    }
+            fi
+          fi
+        done
+    """.trimIndent()
+    return runRoot(script) != null
 }
 
-private fun applyCarrierTelemetryDisabled(ctx: Context, disable: Boolean): Boolean =
-    applyPackagesUninstallFirst(ctx, PREF_DISABLED_CARRIER_PKGS, CARRIER_TELEMETRY_PACKAGES, disable)
+private fun fixCarrierTelemetryDisabled(): Boolean =
+    removePackagesUninstallFirst(CARRIER_TELEMETRY_PACKAGES)
 
-private fun applyVendorTelemetryDisabled(ctx: Context, disable: Boolean): Boolean =
-    applyPackagesUninstallFirst(ctx, PREF_DISABLED_VENDOR_PKGS, VENDOR_TELEMETRY_PACKAGES, disable)
+private fun fixVendorTelemetryDisabled(): Boolean =
+    removePackagesUninstallFirst(VENDOR_TELEMETRY_PACKAGES)
 
 private fun setPrivacyPersistFlag(ctx: Context, key: String, value: Boolean) {
     ctx.settingsPrefs().edit().putBoolean(key, value).apply()
 }
 
-private fun applyVendorBgSuppressed(ctx: Context, suppress: Boolean): Boolean {
-    val mode = if (suppress) "ignore" else "allow"
+private fun fixVendorBgSuppressed(ctx: Context): Boolean {
     val pkgs = VENDOR_BG_SUPPRESS_PACKAGES.joinToString(" ")
     val ok = runRoot(
         """
         for p in $pkgs; do
           if pm path "${'$'}p" >/dev/null 2>&1; then
-            cmd appops set "${'$'}p" RUN_IN_BACKGROUND $mode 2>/dev/null || true
-            cmd appops set "${'$'}p" RUN_ANY_IN_BACKGROUND $mode 2>/dev/null || true
+            cmd appops set "${'$'}p" RUN_IN_BACKGROUND ignore 2>/dev/null || true
+            cmd appops set "${'$'}p" RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true
           fi
         done
         """.trimIndent(),
     ) != null
-    if (ok) setPrivacyPersistFlag(ctx, PREF_PERSIST_VENDOR_BG, suppress)
+    if (ok) setPrivacyPersistFlag(ctx, PREF_PERSIST_VENDOR_BG, true)
     return ok
 }
 
@@ -527,36 +479,27 @@ private fun applyPrivacyHostsModule(ctx: Context, enable: Boolean): Boolean {
     }
 }
 
-private fun buildSystemTelemetryDisabledCmd(disabled: Boolean): String {
-    val v = if (disabled) 0 else 1
-    val consent = if (disabled) -1 else 1
-    val extra = if (disabled) {
-        "settings put secure utrace_hlog_config_cloud '$UTRACE_DISABLED_JSON'"
-    } else {
-        "settings delete secure utrace_hlog_config_cloud"
-    }
-    return """
-        settings put global upload_apk_enable $v
-        settings put global oplus_customize_system_stable_plan_switch $v
-        settings put global send_action_app_error $v
-        settings put global package_verifier_user_consent $consent
-        settings put global activity_starts_logging_enabled $v
-        settings put global global.wifi.heytap.support $v
-        settings put global oplus_customize_wifi_smart_connect $v
-        settings put secure operation_manual_recommended_settings $v
-        settings put secure system_safe_guard $v
-        settings put system oplus_customize_cta_auto_update_virus $v
-        settings put system oplus_customize_cta_update_pictorial $v
-        settings put system oplus_customize_cta_update_service $v
-        settings put system oplus_customize_cta_user_experience $v
-        settings put system number_recognition_experience_improvement_switch $v
-        $extra
-    """.trimIndent()
-}
+private fun buildSystemTelemetryDisableCmd(): String = """
+    settings put global upload_apk_enable 0
+    settings put global oplus_customize_system_stable_plan_switch 0
+    settings put global send_action_app_error 0
+    settings put global package_verifier_user_consent -1
+    settings put global activity_starts_logging_enabled 0
+    settings put global global.wifi.heytap.support 0
+    settings put global oplus_customize_wifi_smart_connect 0
+    settings put secure operation_manual_recommended_settings 0
+    settings put secure system_safe_guard 0
+    settings put system oplus_customize_cta_auto_update_virus 0
+    settings put system oplus_customize_cta_update_pictorial 0
+    settings put system oplus_customize_cta_update_service 0
+    settings put system oplus_customize_cta_user_experience 0
+    settings put system number_recognition_experience_improvement_switch 0
+    settings put secure utrace_hlog_config_cloud '$UTRACE_DISABLED_JSON'
+""".trimIndent()
 
-private fun applySystemTelemetryDisabled(ctx: Context, disabled: Boolean): Boolean {
-    val ok = runRoot(buildSystemTelemetryDisabledCmd(disabled)) != null
-    if (ok) setPrivacyPersistFlag(ctx, PREF_PERSIST_SYS_TELEM, disabled)
+private fun fixSystemTelemetryDisabled(ctx: Context): Boolean {
+    val ok = runRoot(buildSystemTelemetryDisableCmd()) != null
+    if (ok) setPrivacyPersistFlag(ctx, PREF_PERSIST_SYS_TELEM, true)
     return ok
 }
 
@@ -590,7 +533,7 @@ internal fun buildPersistedPrivacyShell(ctx: Context, delayedOnly: Boolean = fal
     val cmds = mutableListOf<String>()
     if (!delayedOnly) {
         if (prefs.getBoolean(PREF_PERSIST_SYS_TELEM, false)) {
-            cmds += buildSystemTelemetryDisabledCmd(true)
+            cmds += buildSystemTelemetryDisableCmd()
         }
         if (prefs.getBoolean(PREF_PERSIST_VENDOR_BG, false)) {
             val pkgs = VENDOR_BG_SUPPRESS_PACKAGES.joinToString(" ")
@@ -719,15 +662,13 @@ internal fun PrivacyProtectionScreen(
                                     {
                                         when (item.quickFix) {
                                             PrivacyQuickFix.DISABLE_CARRIER_TELEMETRY ->
-                                                runAction { applyCarrierTelemetryDisabled(ctx, true) }
+                                                runAction { fixCarrierTelemetryDisabled() }
                                             PrivacyQuickFix.DISABLE_VENDOR_TELEMETRY ->
-                                                runAction { applyVendorTelemetryDisabled(ctx, true) }
+                                                runAction { fixVendorTelemetryDisabled() }
                                             PrivacyQuickFix.SUPPRESS_VENDOR_BG ->
-                                                runAction { applyVendorBgSuppressed(ctx, true) }
+                                                runAction { fixVendorBgSuppressed(ctx) }
                                             PrivacyQuickFix.DISABLE_SYSTEM_TELEMETRY_SETTINGS ->
-                                                runAction { applySystemTelemetryDisabled(ctx, true) }
-                                            PrivacyQuickFix.ENABLE_PRIVACY_HOSTS ->
-                                                runAction { applyPrivacyHostsModule(ctx, true) }
+                                                runAction { fixSystemTelemetryDisabled(ctx) }
                                             PrivacyQuickFix.NONE -> Unit
                                         }
                                     }
@@ -736,47 +677,6 @@ internal fun PrivacyProtectionScreen(
                                 },
                             )
                         }
-                    }
-                }
-            }
-
-            item { SettingsSmallTitle(text = stringResource(R.string.privacy_opt_group_switches)) }
-
-            item {
-                val enabled = current?.hasRoot == true && !busy
-                SettingsCard {
-                    if (current?.carrierInstalledCount != 0) {
-                        SettingsSwitchPreference(
-                            checked = current != null && current.carrierActiveCount == 0,
-                            onCheckedChange = { target -> runAction { applyCarrierTelemetryDisabled(ctx, target) } },
-                            title = stringResource(R.string.privacy_sw_carrier_title),
-                            enabled = enabled,
-                        )
-                        SettingsItemDivider()
-                    }
-                    SettingsSwitchPreference(
-                        checked = current != null && current.telemetrySettingsOpenCount == 0,
-                        onCheckedChange = { target -> runAction { applySystemTelemetryDisabled(ctx, target) } },
-                        title = stringResource(R.string.privacy_sw_sys_title),
-                        developerConfirmedSubtitle = stringResource(R.string.privacy_sw_sys_sub),
-                        enabled = enabled,
-                    )
-                    SettingsItemDivider()
-                    SettingsSwitchPreference(
-                        checked = current != null && current.vendorActiveCount == 0,
-                        onCheckedChange = { target -> runAction { applyVendorTelemetryDisabled(ctx, target) } },
-                        title = stringResource(R.string.privacy_sw_vendor_title),
-                        developerConfirmedSubtitle = stringResource(R.string.privacy_sw_vendor_sub),
-                        enabled = enabled,
-                    )
-                    if (current?.vendorBgInstalledCount != 0) {
-                        SettingsItemDivider()
-                        SettingsSwitchPreference(
-                            checked = current != null && current.vendorBgAllowedCount == 0,
-                            onCheckedChange = { target -> runAction { applyVendorBgSuppressed(ctx, target) } },
-                            title = stringResource(R.string.privacy_sw_vbg_title),
-                            enabled = enabled,
-                        )
                     }
                 }
             }
