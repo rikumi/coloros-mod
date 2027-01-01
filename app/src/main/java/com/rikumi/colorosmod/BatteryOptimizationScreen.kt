@@ -56,6 +56,7 @@ private const val PREF_SAVED_AOD_USER_SET_TIME = "battery_opt_saved_aod_user_set
 
 private const val PREF_PERSIST_NET_REC = "battery_opt_persist_netrec"
 private const val PREF_PERSIST_SCAN_OFF = "battery_opt_persist_scan_off"
+private const val PREF_PERSIST_WIFI_AUTO_SWITCH_OFF = "battery_opt_persist_wifi_auto_switch_off"
 private const val PREF_PERSIST_FREEZER = "battery_opt_persist_freezer"
 private const val PREF_PERSIST_REDUNDANT_GMS = "battery_opt_persist_redundant_gms"
 private const val PREF_PERSIST_VERBOSE_LOGS = "battery_opt_persist_verbose_logs"
@@ -132,11 +133,13 @@ private val VERBOSE_LOG_TAGS = listOf(
     "RmmNwRatSwHdlr",
     "RmmNwReqHdlr",
     "RmmNwUrcHdlr",
+    "AT",
     "NetworkTypeController",
     "TelephonyCountryDetector",
     "OplusDataNetworkControllerImpl",
     "sensors-hal",
     "SensorFeature",
+    "light_iface",
     "CwbService",
     "CwbClient",
     "OriginChannel",
@@ -151,6 +154,8 @@ private val VERBOSE_LOG_TAGS = listOf(
     "GameAudioEffects",
     "PatchPanel",
     "APM",
+    "OplusHansManager",
+    "BluetoothQualityReportNativeCallback",
     "OplusWifiPowerStatsManager",
     "OplusBrightnessPhoneStateManager",
     "OStatsManager_Calc",
@@ -161,6 +166,37 @@ private val VERBOSE_LOG_TAGS = listOf(
     "QtiSurfaceFlingerExtension",
 )
 
+private val VERBOSE_WARN_LOG_TAGS = listOf(
+    "APM::HwModule",
+)
+
+// System packages responsible for ColorOS Adaptive Modem Control (relax measurement,
+// pause NR/LTE background scan while stationary, smart idle, 4G/5G ping-pong mitigation)
+// and low-level telephony stacks whose absence causes polling loops or high radio drain.
+private val CELLULAR_POWER_DEP_PACKAGES = listOf(
+    "com.oplus.subsys",
+    "com.oplus.nas.network",
+    "com.oplus.nas.recovery",
+    "com.oplus.networksense",
+    "com.oplus.motionsense",
+    "com.oplus.sense.netscore",
+    "com.oplus.nhs",
+    "com.oplus.framework.network.drs",
+    "com.mediatek.telephony",
+    "com.mediatek.MtkTelephonyServiceResOverlay",
+    "vendor.mediatek.iwlanservice",
+    "com.mediatek.datachannel.service",
+    "com.mediatek.gbaservice",
+)
+
+// Wi-Fi and connectivity resource overlays whose removal degrades power parameters on both phones and tablets.
+private val NETWORK_POWER_OVERLAY_PACKAGES = listOf(
+    "com.android.wifi.resources.overlay.oplus",
+    "com.android.connectivity.resources.overlay.oplus",
+    "com.mediatek.wifi.system.resources.overlay",
+    "com.mediatek.wifi.system.mainline.resources.overlay",
+)
+
 internal enum class BatteryScanSeverity { PASS, WARN, NEUTRAL }
 
 private enum class BatteryQuickFix {
@@ -169,9 +205,12 @@ private enum class BatteryQuickFix {
     DISABLE_NET_REC,
     CLEAN_EMPTY_MULTIAPP,
     FIX_SCAN_AND_FREEZER,
+    DISABLE_WIFI_AUTO_SWITCH,
+    CLEAN_STALE_COMPANION,
     CLEAN_STALE_DOZE,
     DISABLE_REDUNDANT_GMS,
     REDUCE_VERBOSE_LOGS,
+    ENABLE_CELLULAR_POWER_PKGS,
     DISABLE_RESIDUAL_AON,
     DISABLE_SMART_CHARGE_PROTECTION,
 }
@@ -191,14 +230,17 @@ private data class BatterySnapshot(
     val networkRecDisabled: Boolean = false,
     val wifiScanAlwaysOff: Boolean = false,
     val bleScanAlwaysOff: Boolean = false,
+    val wifiAutoSwitchOff: Boolean = false,
     val freezerEnabled: Boolean = false,
     val emptyMultiAppCount: Int = 0,
+    val staleCompanionDevices: List<String> = emptyList(),
     val staleDozeCount: Int = 0,
     val otaInDozeWhitelist: Boolean = false,
     val gmsInstalled: Boolean = true,
     val runningRedundantGmsCount: Int = 0,
     val redundantGmsDisabled: Boolean = false,
     val verboseLogsReduced: Boolean = false,
+    val verboseLogsOverridden: Boolean = false,
     val aonPackageMissing: Boolean = false,
     val residualAonActive: Boolean = false,
     val calendarMissingWithChargeProtection: Boolean = false,
@@ -206,6 +248,8 @@ private data class BatterySnapshot(
     val aodSwitchEnabled: Boolean = false,
     val hasCellular: Boolean = false,
     val lightSmart5gEnabled: Boolean = false,
+    val cellularPowerPkgPresent: Boolean = false,
+    val disabledCellularPowerPkgs: List<String> = emptyList(),
     val aggressiveDozeEnabled: Boolean = false,
     val forcedAppStandbyEnabled: Boolean = false,
 )
@@ -347,6 +391,12 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
     ensurePersistedOptimizationsForCurrentSystemServer(ctx)
     val hasCellular = ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
     val gmsPattern = GMS_REDUNDANT_MATCH_KEYS.joinToString("|")
+    val powerDepPackages = if (hasCellular) {
+        CELLULAR_POWER_DEP_PACKAGES + NETWORK_POWER_OVERLAY_PACKAGES
+    } else {
+        NETWORK_POWER_OVERLAY_PACKAGES
+    }
+    val cellPowerPkgList = powerDepPackages.joinToString(" ")
     val script = """
         echo "UID=$(id -u)"
         echo "ADB_WIFI=$(settings get global adb_wifi_enabled 2>/dev/null)"
@@ -354,6 +404,8 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
         echo "NET_REC=$(settings get global network_recommendations_enabled 2>/dev/null)"
         echo "WIFI_SCAN=$(settings get global wifi_scan_always_enabled 2>/dev/null)"
         echo "BLE_SCAN=$(settings get global ble_scan_always_enabled 2>/dev/null)"
+        echo "WIFI_AUTO_AP=$(settings get global wifi_auto_change_access_point 2>/dev/null)"
+        echo "WIFI_AUTO_NET=$(settings get global wifi_auto_change_network 2>/dev/null)"
         echo "FREEZER=$(settings get global cached_apps_freezer 2>/dev/null)"
         echo "SMART5G=$(settings get system oplus.radio.light_smart5g_switch 2>/dev/null)"
         echo "AOD_SWITCH=$(settings get secure Setting_AodSwitchEnable 2>/dev/null)"
@@ -369,6 +421,34 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
           fi
         done
         echo "EMPTY_MA=${'$'}empty_ma"
+        bt_bonded=$(dumpsys bluetooth_manager 2>/dev/null | sed -n '/Bonded devices:/,/Other devices:/p')
+        cdm_dump=$(dumpsys companiondevice 2>/dev/null)
+        cdm_present=$(echo "${'$'}cdm_dump" | sed -n '/Companion Device Present:/,/Companion Device Application Controller:/p')
+        cdm_list=$(cmd companiondevice list 0 2>/dev/null)
+        [ -z "${'$'}cdm_list" ] && cdm_list=$(echo "${'$'}cdm_dump" | sed -n '/Companion Device Associations:/,/Last Removed Association:/p')
+        stale_cdm_names=$(echo "${'$'}cdm_list" | grep 'Association{' | while IFS= read -r line; do
+          echo "${'$'}line" | grep -q 'mNotifyOnDeviceNearby=true' || continue
+          echo "${'$'}line" | grep -q 'mRevoked=true' && continue
+          pkg=$(echo "${'$'}line" | sed -n "s/.*mPackageName='\([^']*\)'.*/\1/p")
+          mac=$(echo "${'$'}line" | sed -n 's/.*mDeviceMacAddress=\([0-9a-fA-F:]*\).*/\1/p')
+          name=$(echo "${'$'}line" | sed -n "s/.*mDisplayName='\([^']*\)'.*/\1/p")
+          [ -z "${'$'}pkg" ] && continue
+          [ -z "${'$'}name" ] && name="${'$'}mac"
+          [ -z "${'$'}name" ] && name="${'$'}pkg"
+          if ! pm path "${'$'}pkg" >/dev/null 2>&1; then
+            echo "${'$'}name"
+            continue
+          fi
+          if echo "${'$'}line" | grep -q 'mLastTimeConnectedMs=None'; then
+            if [ -n "${'$'}mac" ]; then
+              mac_tail=$(echo "${'$'}mac" | awk -F: '{print toupper(${'$'}(NF-1)":"${'$'}NF)}')
+              echo "${'$'}cdm_present" | grep -qi "${'$'}mac" && continue
+              echo "${'$'}bt_bonded" | grep -i "${'$'}mac_tail" | grep -qE 'ACL BR/EDR:Y|LE:Y' && continue
+            fi
+            echo "${'$'}name"
+          fi
+        done | tr '\n' '|')
+        echo "STALE_CDM_NAMES=${'$'}stale_cdm_names"
         stale_doze=0
         ota_doze=0
         for p in $(dumpsys deviceidle 2>/dev/null | sed -n '/Whitelist user apps:/,/Whitelist (except idle)/p' | grep '^    ' | tr -d ' '); do
@@ -391,7 +471,25 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
         echo "LOG_S=$(getprop persist.log.tag.sensors-hal 2>/dev/null)"
         echo "LOG_C=$(getprop persist.log.tag.CwbService 2>/dev/null)"
         echo "LOG_A=$(getprop persist.log.tag.AudioFlinger 2>/dev/null)"
+        echo "LOG_A_RT=$(getprop log.tag.AudioFlinger 2>/dev/null)"
+        echo "LOG_NFC_RT=$(getprop log.tag.libnfc_nci 2>/dev/null)"
+        echo "LOG_L=$(getprop persist.log.tag.light_iface 2>/dev/null)"
+        echo "LOG_APM_RT=$(getprop log.tag.APM::HwModule 2>/dev/null)"
         echo "LOG_W=$(getprop persist.log.tag.OplusWifiPowerStatsManager 2>/dev/null)"
+        all_sys_pkgs=$(pm list packages -s -u 2>/dev/null)
+        enabled_sys_pkgs=$(pm list packages -s -e 2>/dev/null)
+        cell_present=0
+        cell_disabled=""
+        for p in $cellPowerPkgList; do
+          if echo "${'$'}all_sys_pkgs" | grep -qx "package:${'$'}p"; then
+            cell_present=$((cell_present + 1))
+            if ! echo "${'$'}enabled_sys_pkgs" | grep -qx "package:${'$'}p"; then
+              cell_disabled="${'$'}{cell_disabled}${'$'}p|"
+            fi
+          fi
+        done
+        echo "CELL_PWR_PRESENT=${'$'}cell_present"
+        echo "CELL_PWR_DISABLED=${'$'}cell_disabled"
         if pm path com.aiunit.aon >/dev/null 2>&1; then
           echo "AON_MISS=0"
         else
@@ -422,7 +520,25 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
     val runningGms = values["GMS_RUN"]?.toIntOrNull() ?: 0
     val disabledGms = values["GMS_DIS"]?.toIntOrNull() ?: 0
     val gmsInstalled = values["GMS_INST"] != "0"
-    val logsReduced = values["LOG_S"] == "W" && values["LOG_C"] == "W" && values["LOG_A"] == "W" && values["LOG_W"] == "W"
+    val persistLogsSet = values["LOG_S"] == "W" && values["LOG_C"] == "W" && values["LOG_A"] == "W" && values["LOG_W"] == "W"
+    val runtimeLogsOk = values["LOG_A_RT"] == "W" &&
+        values["LOG_NFC_RT"] == "W" &&
+        values["LOG_L"] == "W" &&
+        values["LOG_APM_RT"] == "E"
+    val logsReduced = persistLogsSet && runtimeLogsOk
+    val logsOverridden = persistLogsSet && !runtimeLogsOk
+    val wifiAutoSwitchOff = values["WIFI_AUTO_AP"] != "1" && values["WIFI_AUTO_NET"] != "1"
+    val cellPowerPresent = (values["CELL_PWR_PRESENT"]?.toIntOrNull() ?: 0) > 0
+    val disabledCellPowerPkgs = if (cellPowerPresent) {
+        values["CELL_PWR_DISABLED"]
+            .orEmpty()
+            .split('|')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    } else {
+        emptyList()
+    }
     val dozeConst = values["DOZE_CONST"].orEmpty()
     val aodSwitchOn = values["AOD_SWITCH"] == "1"
     val aodImmediateOn = values["AOD_IMMED"] == "1"
@@ -436,14 +552,22 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
         networkRecDisabled = values["NET_REC"] == "-1",
         wifiScanAlwaysOff = values["WIFI_SCAN"] == "0",
         bleScanAlwaysOff = values["BLE_SCAN"] == "0",
+        wifiAutoSwitchOff = wifiAutoSwitchOff,
         freezerEnabled = values["FREEZER"] == "enabled",
         emptyMultiAppCount = values["EMPTY_MA"]?.toIntOrNull() ?: 0,
+        staleCompanionDevices = values["STALE_CDM_NAMES"]
+            .orEmpty()
+            .split('|')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct(),
         staleDozeCount = values["STALE_DOZE"]?.toIntOrNull() ?: 0,
         otaInDozeWhitelist = values["OTA_DOZE"] == "1",
         gmsInstalled = gmsInstalled,
         runningRedundantGmsCount = runningGms,
         redundantGmsDisabled = runningGms == 0 && disabledGms >= 10,
         verboseLogsReduced = logsReduced,
+        verboseLogsOverridden = logsOverridden,
         aonPackageMissing = aonMissing,
         residualAonActive = aonMissing && values["AON_ON"] == "1",
         calendarMissingWithChargeProtection = calMissing && values["CHARGE_PROT"] == "1",
@@ -451,6 +575,8 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
         aodSwitchEnabled = aodSwitchOn,
         hasCellular = hasCellular,
         lightSmart5gEnabled = values["SMART5G"] == "1",
+        cellularPowerPkgPresent = cellPowerPresent,
+        disabledCellularPowerPkgs = disabledCellPowerPkgs,
         aggressiveDozeEnabled = dozeConst.contains("sensing_to=0") && dozeConst.contains("inactive_to=60000"),
         forcedAppStandbyEnabled = values["FORCED_STANDBY"] == "1",
     )
@@ -548,6 +674,41 @@ private fun buildScanItems(ctx: Context, s: BatterySnapshot): List<BatteryScanIt
         )
     }
 
+    items += if (s.wifiAutoSwitchOff) {
+        BatteryScanItem(
+            id = "wifi_auto_switch",
+            title = ctx.getString(R.string.battery_scan_wifi_switch_title),
+            summary = ctx.getString(R.string.battery_scan_wifi_switch_ok),
+            severity = BatteryScanSeverity.PASS,
+        )
+    } else {
+        BatteryScanItem(
+            id = "wifi_auto_switch",
+            title = ctx.getString(R.string.battery_scan_wifi_switch_title),
+            summary = ctx.getString(R.string.battery_scan_wifi_switch_warn),
+            severity = BatteryScanSeverity.WARN,
+            quickFix = BatteryQuickFix.DISABLE_WIFI_AUTO_SWITCH,
+        )
+    }
+
+    items += if (s.staleCompanionDevices.isEmpty()) {
+        BatteryScanItem(
+            id = "stale_companion",
+            title = ctx.getString(R.string.battery_scan_companion_title),
+            summary = ctx.getString(R.string.battery_scan_companion_ok),
+            severity = BatteryScanSeverity.PASS,
+        )
+    } else {
+        val deviceNames = s.staleCompanionDevices.joinToString(ctx.getString(R.string.battery_scan_list_sep))
+        BatteryScanItem(
+            id = "stale_companion",
+            title = ctx.getString(R.string.battery_scan_companion_title),
+            summary = ctx.getString(R.string.battery_scan_companion_warn, deviceNames),
+            severity = BatteryScanSeverity.WARN,
+            quickFix = BatteryQuickFix.CLEAN_STALE_COMPANION,
+        )
+    }
+
     val dozeCleanCount = s.staleDozeCount + if (s.otaInDozeWhitelist) 1 else 0
     items += if (dozeCleanCount == 0) {
         BatteryScanItem(
@@ -596,10 +757,57 @@ private fun buildScanItems(ctx: Context, s: BatterySnapshot): List<BatteryScanIt
         BatteryScanItem(
             id = "verbose_logs",
             title = ctx.getString(R.string.battery_scan_logs_title),
-            summary = ctx.getString(R.string.battery_scan_logs_warn),
+            summary = if (s.verboseLogsOverridden) {
+                ctx.getString(R.string.battery_scan_logs_warn_overridden)
+            } else {
+                ctx.getString(R.string.battery_scan_logs_warn)
+            },
             severity = BatteryScanSeverity.WARN,
             quickFix = BatteryQuickFix.REDUCE_VERBOSE_LOGS,
         )
+    }
+
+    if (s.cellularPowerPkgPresent) {
+        items += if (s.disabledCellularPowerPkgs.isEmpty()) {
+            BatteryScanItem(
+                id = "cellular_power_pkgs",
+                title = ctx.getString(R.string.battery_scan_cell_power_title),
+                summary = ctx.getString(
+                    if (s.hasCellular) {
+                        R.string.battery_scan_cell_power_ok
+                    } else {
+                        R.string.battery_scan_cell_power_ok_wifi
+                    },
+                ),
+                severity = BatteryScanSeverity.PASS,
+            )
+        } else {
+            val shortList = s.disabledCellularPowerPkgs.map { compactPowerDepName(it) }
+            val sep = ctx.getString(R.string.battery_scan_list_sep)
+            val displayNames = if (shortList.size <= 3) {
+                shortList.joinToString(sep)
+            } else {
+                ctx.getString(
+                    R.string.battery_scan_list_more,
+                    shortList.take(3).joinToString(sep),
+                    shortList.size,
+                )
+            }
+            BatteryScanItem(
+                id = "cellular_power_pkgs",
+                title = ctx.getString(R.string.battery_scan_cell_power_title),
+                summary = ctx.getString(
+                    if (s.hasCellular) {
+                        R.string.battery_scan_cell_power_warn
+                    } else {
+                        R.string.battery_scan_cell_power_warn_wifi
+                    },
+                    displayNames,
+                ),
+                severity = BatteryScanSeverity.WARN,
+                quickFix = BatteryQuickFix.ENABLE_CELLULAR_POWER_PKGS,
+            )
+        }
     }
 
     if (s.residualAonActive) {
@@ -644,6 +852,77 @@ private fun applyScanAlwaysDisabled(ctx: Context, enabled: Boolean): Boolean {
     return ok
 }
 
+private fun applyWifiAutoSwitchDisabled(ctx: Context, disabled: Boolean): Boolean {
+    val v = if (disabled) 0 else 1
+    val ok = runRoot(
+        "settings put global wifi_auto_change_access_point $v; " +
+            "settings put global wifi_auto_change_network $v",
+    ) != null
+    if (ok) setBatteryPersistFlag(ctx, PREF_PERSIST_WIFI_AUTO_SWITCH_OFF, disabled)
+    return ok
+}
+
+private fun cleanStaleCompanionAssociations(): Boolean =
+    runRoot(
+        """
+        bt_bonded=$(dumpsys bluetooth_manager 2>/dev/null | sed -n '/Bonded devices:/,/Other devices:/p')
+        cdm_dump=$(dumpsys companiondevice 2>/dev/null)
+        cdm_present=$(echo "${'$'}cdm_dump" | sed -n '/Companion Device Present:/,/Companion Device Application Controller:/p')
+        cdm_list=$(cmd companiondevice list 0 2>/dev/null)
+        [ -z "${'$'}cdm_list" ] && cdm_list=$(echo "${'$'}cdm_dump" | sed -n '/Companion Device Associations:/,/Last Removed Association:/p')
+        echo "${'$'}cdm_list" | grep 'Association{' | while IFS= read -r line; do
+          echo "${'$'}line" | grep -q 'mNotifyOnDeviceNearby=true' || continue
+          echo "${'$'}line" | grep -q 'mRevoked=true' && continue
+          id=$(echo "${'$'}line" | sed -n 's/.*mId=\([0-9]*\).*/\1/p')
+          pkg=$(echo "${'$'}line" | sed -n "s/.*mPackageName='\([^']*\)'.*/\1/p")
+          mac=$(echo "${'$'}line" | sed -n 's/.*mDeviceMacAddress=\([0-9a-fA-F:]*\).*/\1/p')
+          [ -z "${'$'}pkg" ] && continue
+          remove=0
+          if ! pm path "${'$'}pkg" >/dev/null 2>&1; then
+            remove=1
+          elif echo "${'$'}line" | grep -q 'mLastTimeConnectedMs=None'; then
+            connected=0
+            if [ -n "${'$'}mac" ]; then
+              mac_tail=$(echo "${'$'}mac" | awk -F: '{print toupper(${'$'}(NF-1)":"${'$'}NF)}')
+              echo "${'$'}cdm_present" | grep -qi "${'$'}mac" && connected=1
+              echo "${'$'}bt_bonded" | grep -i "${'$'}mac_tail" | grep -qE 'ACL BR/EDR:Y|LE:Y' && connected=1
+            fi
+            [ "${'$'}connected" = "0" ] && remove=1
+          fi
+          if [ "${'$'}remove" = "1" ]; then
+            done_flag=0
+            if [ -n "${'$'}mac" ]; then
+              cmd companiondevice disassociate 0 "${'$'}pkg" "${'$'}mac" >/dev/null 2>&1 && done_flag=1
+              [ "${'$'}done_flag" = "0" ] && cmd companiondevice disassociate 0 "${'$'}pkg" --mac-address "${'$'}mac" >/dev/null 2>&1 && done_flag=1
+            fi
+            if [ "${'$'}done_flag" = "0" ] && [ -n "${'$'}id" ]; then
+              cmd companiondevice disassociate 0 "${'$'}pkg" --id "${'$'}id" >/dev/null 2>&1 || true
+            fi
+          fi
+        done
+        """.trimIndent(),
+    ) != null
+
+private fun compactPowerDepName(pkg: String): String =
+    pkg.removePrefix("com.oplus.")
+        .removePrefix("com.mediatek.")
+        .removePrefix("vendor.mediatek.")
+        .removePrefix("com.android.")
+
+private fun enableCellularPowerPackages(pkgs: List<String>): Boolean {
+    if (pkgs.isEmpty()) return true
+    val cmd = pkgs.joinToString("; ") { p ->
+        val overlayCmd = if (p in NETWORK_POWER_OVERLAY_PACKAGES) {
+            "; cmd overlay enable '$p' 2>/dev/null || true"
+        } else {
+            ""
+        }
+        "cmd package install-existing --user 0 '$p' 2>/dev/null || pm install-existing '$p' 2>/dev/null || true; " +
+            "pm enable '$p' 2>/dev/null || true$overlayCmd"
+    }
+    return runRoot(cmd) != null
+}
+
 private fun applyFreezerEnabled(ctx: Context, enabled: Boolean): Boolean {
     val ok = runRoot(
         if (enabled) {
@@ -667,12 +946,20 @@ private fun applyRedundantGmsDisabled(ctx: Context, disabled: Boolean): Boolean 
     return ok
 }
 
-private fun applyVerboseLogsReduced(ctx: Context, reduced: Boolean): Boolean {
-    val level = if (reduced) "W" else "I"
-    val cmd = VERBOSE_LOG_TAGS.joinToString("; ") { tag ->
-        "setprop persist.log.tag.$tag $level; setprop log.tag.$tag $level"
+private fun buildVerboseLogsCommand(reduced: Boolean): String {
+    val infoLevel = if (reduced) "W" else "I"
+    val warnLevel = if (reduced) "E" else "W"
+    val infoCmd = VERBOSE_LOG_TAGS.joinToString("; ") { tag ->
+        "setprop 'persist.log.tag.$tag' $infoLevel; setprop 'log.tag.$tag' $infoLevel"
     }
-    val ok = runRoot(cmd) != null
+    val warnCmd = VERBOSE_WARN_LOG_TAGS.joinToString("; ") { tag ->
+        "setprop 'persist.log.tag.$tag' $warnLevel; setprop 'log.tag.$tag' $warnLevel"
+    }
+    return "$infoCmd; $warnCmd"
+}
+
+private fun applyVerboseLogsReduced(ctx: Context, reduced: Boolean): Boolean {
+    val ok = runRoot(buildVerboseLogsCommand(reduced)) != null
     if (ok) setBatteryPersistFlag(ctx, PREF_PERSIST_VERBOSE_LOGS, reduced)
     return ok
 }
@@ -811,11 +1098,11 @@ internal fun buildPersistedBatteryShell(ctx: Context, delayedOnly: Boolean = fal
         if (prefs.getBoolean(PREF_PERSIST_SCAN_OFF, false)) {
             cmds += "settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0"
         }
+        if (prefs.getBoolean(PREF_PERSIST_WIFI_AUTO_SWITCH_OFF, false)) {
+            cmds += "settings put global wifi_auto_change_access_point 0; settings put global wifi_auto_change_network 0"
+        }
         if (prefs.getBoolean(PREF_PERSIST_FREEZER, false)) {
             cmds += "settings put global cached_apps_freezer enabled; settings put global settings_enable_monitor_phantom_procs false"
-        }
-        if (prefs.getBoolean(PREF_PERSIST_VERBOSE_LOGS, false)) {
-            cmds += VERBOSE_LOG_TAGS.joinToString("; ") { "setprop persist.log.tag.$it W; setprop log.tag.$it W" }
         }
         if (prefs.getBoolean(PREF_PERSIST_AOD_NO_ALLDAY, false)) {
             cmds += "settings put secure Setting_AodEnableImmediate 0"
@@ -832,6 +1119,9 @@ internal fun buildPersistedBatteryShell(ctx: Context, delayedOnly: Boolean = fal
         if (prefs.getBoolean(PREF_PERSIST_FORCED_STANDBY, false)) {
             cmds += "settings put global forced_app_standby_enabled 1; settings put global forced_app_standby_for_small_battery_enabled 1"
         }
+    }
+    if (prefs.getBoolean(PREF_PERSIST_VERBOSE_LOGS, false)) {
+        cmds += buildVerboseLogsCommand(true)
     }
     if (prefs.getBoolean(PREF_PERSIST_REDUNDANT_GMS, false)) {
         cmds += buildRedundantGmsCommand(true)
@@ -946,6 +1236,8 @@ internal fun BatteryOptimizationScreen(
                             val actionText = when (item.quickFix) {
                                 BatteryQuickFix.NONE -> null
                                 BatteryQuickFix.DISABLE_ADB_WIFI -> stringResource(R.string.battery_scan_close_action)
+                                BatteryQuickFix.CLEAN_STALE_COMPANION -> stringResource(R.string.battery_scan_unbind_action)
+                                BatteryQuickFix.ENABLE_CELLULAR_POWER_PKGS -> stringResource(R.string.battery_scan_enable_action)
                                 else -> stringResource(R.string.battery_scan_fix_action)
                             }
                             BatteryScanRow(
@@ -963,9 +1255,18 @@ internal fun BatteryOptimizationScreen(
                                             BatteryQuickFix.FIX_SCAN_AND_FREEZER -> runAction {
                                                 applyScanAlwaysDisabled(ctx, true) && applyFreezerEnabled(ctx, true)
                                             }
+                                            BatteryQuickFix.DISABLE_WIFI_AUTO_SWITCH -> runAction {
+                                                applyWifiAutoSwitchDisabled(ctx, true)
+                                            }
+                                            BatteryQuickFix.CLEAN_STALE_COMPANION -> runAction {
+                                                cleanStaleCompanionAssociations()
+                                            }
                                             BatteryQuickFix.CLEAN_STALE_DOZE -> runAction { cleanStaleDozeWhitelist(ctx) }
                                             BatteryQuickFix.DISABLE_REDUNDANT_GMS -> runAction { applyRedundantGmsDisabled(ctx, true) }
                                             BatteryQuickFix.REDUCE_VERBOSE_LOGS -> runAction { applyVerboseLogsReduced(ctx, true) }
+                                            BatteryQuickFix.ENABLE_CELLULAR_POWER_PKGS -> runAction {
+                                                enableCellularPowerPackages(current.disabledCellularPowerPkgs)
+                                            }
                                             BatteryQuickFix.DISABLE_RESIDUAL_AON -> runAction { applyResidualAonDisabled(ctx, true) }
                                             BatteryQuickFix.DISABLE_SMART_CHARGE_PROTECTION -> runAction {
                                                 applySmartChargeProtectionDisabled()
@@ -999,6 +1300,13 @@ internal fun BatteryOptimizationScreen(
                         checked = current?.let { it.wifiScanAlwaysOff && it.bleScanAlwaysOff } == true,
                         onCheckedChange = { target -> runAction { applyScanAlwaysDisabled(ctx, target) } },
                         title = stringResource(R.string.battery_sw_scan_title),
+                        enabled = enabled,
+                    )
+                    SettingsItemDivider()
+                    SettingsSwitchPreference(
+                        checked = current?.wifiAutoSwitchOff == true,
+                        onCheckedChange = { target -> runAction { applyWifiAutoSwitchDisabled(ctx, target) } },
+                        title = stringResource(R.string.battery_sw_wifi_switch_title),
                         enabled = enabled,
                     )
                     SettingsItemDivider()

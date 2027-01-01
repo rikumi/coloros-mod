@@ -21,6 +21,10 @@
     <string name="battery_opt_scanning_summary">Checking locks, GMS, Doze and services</string>
     <string name="battery_scan_fix_action">Fix</string>
     <string name="battery_scan_close_action">Turn off</string>
+    <string name="battery_scan_unbind_action">Unbind</string>
+    <string name="battery_scan_enable_action">Enable</string>
+    <string name="battery_scan_list_sep">, </string>
+    <string name="battery_scan_list_more">%1$s (%2$d total)</string>
     <string name="battery_scan_root_title">Root permission</string>
     <string name="battery_scan_root_warn">Root required for system scan and fixes</string>
     <string name="battery_scan_mcast_title">Wireless ADB multicast lock</string>
@@ -38,6 +42,12 @@
     <string name="battery_scan_bg_warn_both">Always-scan on and freezer disabled</string>
     <string name="battery_scan_bg_warn_scan">Wi-Fi or BLE always-scan still on</string>
     <string name="battery_scan_bg_warn_freezer">Cached app freezer not enabled</string>
+    <string name="battery_scan_wifi_switch_title">WLAN auto-switch scanning</string>
+    <string name="battery_scan_wifi_switch_ok">Auto AP &amp; network switching disabled</string>
+    <string name="battery_scan_wifi_switch_warn">Auto-switch on; scans often while connected</string>
+    <string name="battery_scan_companion_title">Stale companion BLE scans</string>
+    <string name="battery_scan_companion_ok">No stale companion devices scanning BLE</string>
+    <string name="battery_scan_companion_warn">Unused %1$s keeps scanning; unbind advised</string>
     <string name="battery_scan_doze_title">Stale Doze whitelist</string>
     <string name="battery_scan_doze_ok">No uninstalled packages in whitelist</string>
     <string name="battery_scan_doze_warn">%1$d uninstalled packages remaining</string>
@@ -47,6 +57,12 @@
     <string name="battery_scan_logs_title">Verbose system logs</string>
     <string name="battery_scan_logs_ok">Radio, sensor &amp; audio logs throttled</string>
     <string name="battery_scan_logs_warn">Verbose logs active, raising logd CPU</string>
+    <string name="battery_scan_logs_warn_overridden">Some runtime audio/sensor logs reset by system</string>
+    <string name="battery_scan_cell_power_title">Critical radio &amp; power packages</string>
+    <string name="battery_scan_cell_power_ok">Smart scan-pause &amp; radio dependencies active</string>
+    <string name="battery_scan_cell_power_ok_wifi">Wi-Fi &amp; connectivity power overlays active</string>
+    <string name="battery_scan_cell_power_warn">%1$s disabled; enable to avoid high radio drain</string>
+    <string name="battery_scan_cell_power_warn_wifi">%1$s disabled; enable to avoid high Wi-Fi drain</string>
     <string name="battery_scan_aon_title">Residual AON rules</string>
     <string name="battery_scan_aon_warn">AON removed while switch stays on</string>
     <string name="battery_scan_charge_prot_title">Smart charge protection</string>
@@ -54,6 +70,7 @@
     <string name="battery_sw_netrec_title">Disable GMS network scoring</string>
     <string name="battery_sw_netrec_sub">Stop 2MB NullBinder exception storms</string>
     <string name="battery_sw_scan_title">Disable Wi-Fi &amp; BLE background scanning</string>
+    <string name="battery_sw_wifi_switch_title">Disable WLAN auto-switch to best network</string>
     <string name="battery_sw_freezer_title">Auto-freeze cached background apps</string>
     <string name="battery_sw_gms_title">Disable redundant Cast &amp; beacon GMS</string>
     <string name="battery_sw_logs_title">Throttle radio &amp; sensor verbose logs</string>

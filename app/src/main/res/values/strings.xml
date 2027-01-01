@@ -22,6 +22,10 @@
     <string name="battery_opt_scanning_summary">检测组播锁、GMS、白名单与后台服务</string>
     <string name="battery_scan_fix_action">修复</string>
     <string name="battery_scan_close_action">关闭</string>
+    <string name="battery_scan_unbind_action">解绑</string>
+    <string name="battery_scan_enable_action">启用</string>
+    <string name="battery_scan_list_sep">、</string>
+    <string name="battery_scan_list_more">%1$s 等 %2$d 项</string>
     <string name="battery_scan_root_title">Root 权限状态</string>
     <string name="battery_scan_root_warn">未获取 Root，无法执行系统扫描与优化</string>
     <string name="battery_scan_mcast_title">无线调试组播锁</string>
@@ -39,6 +43,12 @@
     <string name="battery_scan_bg_warn_both">后台扫描未关且缓存冻结未启用</string>
     <string name="battery_scan_bg_warn_scan">Wi-Fi 或蓝牙后台随时扫描仍开启</string>
     <string name="battery_scan_bg_warn_freezer">原生缓存应用冻结器尚未启用</string>
+    <string name="battery_scan_wifi_switch_title">WLAN 自动切换扫描</string>
+    <string name="battery_scan_wifi_switch_ok">自动切网与接入点扫描均已关闭</string>
+    <string name="battery_scan_wifi_switch_warn">自动切换开启，连接态可能频繁扫描</string>
+    <string name="battery_scan_companion_title">失效伴侣设备蓝牙扫描</string>
+    <string name="battery_scan_companion_ok">无失效伴侣设备持续扫描蓝牙</string>
+    <string name="battery_scan_companion_warn">检测到未使用的 %1$s 持续扫描，建议解绑</string>
     <string name="battery_scan_doze_title">Doze 白名单残留</string>
     <string name="battery_scan_doze_ok">白名单内无已卸载应用残留</string>
     <string name="battery_scan_doze_warn">白名单残留 %1$d 个已卸载包</string>
@@ -48,6 +58,12 @@
     <string name="battery_scan_logs_title">高频系统日志级别</string>
     <string name="battery_scan_logs_ok">基带、传感器与音频日志已降级</string>
     <string name="battery_scan_logs_warn">高频日志未降级，可能拉高 logd CPU</string>
+    <string name="battery_scan_logs_warn_overridden">部分运行时音频或传感器日志已被系统恢复</string>
+    <string name="battery_scan_cell_power_title">关键通信与功耗依赖组件</string>
+    <string name="battery_scan_cell_power_ok">智能暂停蜂窝扫描与关键通信依赖均已启用</string>
+    <string name="battery_scan_cell_power_ok_wifi">关键 Wi-Fi 与连接功耗叠加层均已启用</string>
+    <string name="battery_scan_cell_power_warn">检测到 %1$s 已停用，建议启用以免影响蜂窝节电或引发高耗电</string>
+    <string name="battery_scan_cell_power_warn_wifi">检测到 %1$s 已停用，建议启用以免引发网络高耗电</string>
     <string name="battery_scan_aon_title">残余 AON 感知规则</string>
     <string name="battery_scan_aon_warn">AON 已卸载但感知开关仍开启</string>
     <string name="battery_scan_charge_prot_title">智能充电保护日历依赖</string>
@@ -55,6 +71,7 @@
     <string name="battery_sw_netrec_title">停用 GMS 网络评分推荐</string>
     <string name="battery_sw_netrec_sub">阻止 2MB 异常 Binder 拷贝风暴</string>
     <string name="battery_sw_scan_title">关闭 Wi-Fi 与蓝牙后台随时扫描</string>
+    <string name="battery_sw_wifi_switch_title">关闭 WLAN 自动切换最佳网络</string>
     <string name="battery_sw_freezer_title">启用后台缓存应用自动冻结</string>
     <string name="battery_sw_gms_title">停用投屏、信标等冗余 GMS 服务</string>
     <string name="battery_sw_logs_title">降级基带与传感器日志级别</string>

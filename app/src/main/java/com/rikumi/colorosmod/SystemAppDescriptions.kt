@@ -165,6 +165,10 @@ internal object SystemAppDescriptions {
         "com.oplus.subsys" to R.string.system_app_recommendation_possible,
         "com.oplus.networksense" to R.string.system_app_recommendation_possible,
         "com.oplus.framework.network.drs" to R.string.system_app_recommendation_possible,
+        // PKT110: AMC (still5min / relaxmeas / smartidle / OosMotionOpt) depends on these local plugins.
+        "com.oplus.motionsense" to R.string.system_app_recommendation_possible,
+        "com.oplus.sense.netscore" to R.string.system_app_recommendation_possible,
+        "com.oplus.nhs" to R.string.system_app_recommendation_possible,
         "com.oplus.plugin" to R.string.system_app_recommendation_removable,
         "com.android.vpndialogs" to R.string.system_app_recommendation_keep,
         "com.android.documentsui" to R.string.system_app_recommendation_keep,

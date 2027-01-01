@@ -22,6 +22,10 @@
     <string name="battery_opt_scanning_summary">檢測組播鎖、GMS、白名單與後台服務</string>
     <string name="battery_scan_fix_action">修復</string>
     <string name="battery_scan_close_action">關閉</string>
+    <string name="battery_scan_unbind_action">解綁</string>
+    <string name="battery_scan_enable_action">啟用</string>
+    <string name="battery_scan_list_sep">、</string>
+    <string name="battery_scan_list_more">%1$s 等 %2$d 項</string>
     <string name="battery_scan_root_title">Root 權限狀態</string>
     <string name="battery_scan_root_warn">未取得 Root，無法執行系統掃描與優化</string>
     <string name="battery_scan_mcast_title">無線偵錯組播鎖</string>
@@ -39,6 +43,12 @@
     <string name="battery_scan_bg_warn_both">後台掃描未關且快取凍結未啟用</string>
     <string name="battery_scan_bg_warn_scan">Wi-Fi 或藍牙後台隨時掃描仍開啟</string>
     <string name="battery_scan_bg_warn_freezer">原生快取應用凍結器尚未啟用</string>
+    <string name="battery_scan_wifi_switch_title">WLAN 自動切換掃描</string>
+    <string name="battery_scan_wifi_switch_ok">自動切網與接入點掃描均已關閉</string>
+    <string name="battery_scan_wifi_switch_warn">自動切換開啟，連線時可能頻繁掃描</string>
+    <string name="battery_scan_companion_title">失效伴侶裝置藍牙掃描</string>
+    <string name="battery_scan_companion_ok">無失效伴侶裝置持續掃描藍牙</string>
+    <string name="battery_scan_companion_warn">檢測到未使用的 %1$s 持續掃描，建議解綁</string>
     <string name="battery_scan_doze_title">Doze 白名單殘留</string>
     <string name="battery_scan_doze_ok">白名單內無已解除安裝應用殘留</string>
     <string name="battery_scan_doze_warn">白名單殘留 %1$d 個已解除安裝包</string>
@@ -48,6 +58,12 @@
     <string name="battery_scan_logs_title">高頻系統日誌級別</string>
     <string name="battery_scan_logs_ok">基帶、感應器與音頻日誌已降級</string>
     <string name="battery_scan_logs_warn">高頻日誌未降級，可能拉高 logd CPU</string>
+    <string name="battery_scan_logs_warn_overridden">部分運行時音頻或感應器日誌已被系統恢復</string>
+    <string name="battery_scan_cell_power_title">關鍵通信與功耗依賴組件</string>
+    <string name="battery_scan_cell_power_ok">智能暫停蜂窩掃描與關鍵通信依賴均已啟用</string>
+    <string name="battery_scan_cell_power_ok_wifi">關鍵 Wi-Fi 與連線功耗疊加層均已啟用</string>
+    <string name="battery_scan_cell_power_warn">檢測到 %1$s 已停用，建議啟用以免影響蜂窩節電或引發高耗電</string>
+    <string name="battery_scan_cell_power_warn_wifi">檢測到 %1$s 已停用，建議啟用以免引發網絡高耗電</string>
     <string name="battery_scan_aon_title">殘餘 AON 感知規則</string>
     <string name="battery_scan_aon_warn">AON 已解除安裝但感知開關仍開啟</string>
     <string name="battery_scan_charge_prot_title">智能充電保護日曆依賴</string>
@@ -55,6 +71,7 @@
     <string name="battery_sw_netrec_title">停用 GMS 網絡評分推薦</string>
     <string name="battery_sw_netrec_sub">阻止 2MB 異常 Binder 拷貝風暴</string>
     <string name="battery_sw_scan_title">關閉 Wi-Fi 與藍牙後台隨時掃描</string>
+    <string name="battery_sw_wifi_switch_title">關閉 WLAN 自動切換最佳網絡</string>
     <string name="battery_sw_freezer_title">啟用後台快取應用自動凍結</string>
     <string name="battery_sw_gms_title">停用投屏、信標等冗餘 GMS 服務</string>
     <string name="battery_sw_logs_title">降級基帶與感應器日誌級別</string>
