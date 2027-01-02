@@ -26,6 +26,12 @@
     <string name="battery_scan_detected_format">檢測到%1$s</string>
     <string name="battery_scan_root_title">Root 權限狀態</string>
     <string name="battery_scan_root_warn">未取得 Root，無法執行系統掃描與優化</string>
+    <string name="battery_scan_screen_off_title_hm">上次熄屏 %1$d 小時 %2$d 分，耗電 %3$d mAh</string>
+    <string name="battery_scan_screen_off_title_m">上次熄屏 %1$d 分，耗電 %2$d mAh</string>
+    <string name="battery_scan_screen_off_summary">平均功耗 %1$sW，%2$s</string>
+    <string name="battery_scan_screen_off_level_low">耗電較低</string>
+    <string name="battery_scan_screen_off_level_mid">耗電中等</string>
+    <string name="battery_scan_screen_off_level_high">耗電較高</string>
     <string name="battery_scan_mcast_title">無線偵錯組播鎖</string>
     <string name="battery_scan_mcast_ok">無線偵錯已關，無異常組播持鎖</string>
     <string name="battery_scan_mcast_warn_adb">無線偵錯開啟，非偵錯時建議關閉</string>
@@ -70,6 +76,7 @@
     <string name="battery_agg_deep_doze_sub">熄屏 1 分鐘跳過檢測直入深度 Doze</string>
     <string name="battery_agg_standby_title">啟用強制應用待機模式</string>
     <string name="battery_agg_standby_sub">強力壓低非前台應用待機調度權重</string>
+    <string name="battery_agg_unlock_blacklist_title">取消電池優化設定黑名單</string>
     <string name="privacy_opt_title">私隱防護</string>
     <string name="privacy_opt_group_scan">私隱風險掃描</string>
     <string name="privacy_opt_group_scan_running">正在掃描私隱風險…</string>

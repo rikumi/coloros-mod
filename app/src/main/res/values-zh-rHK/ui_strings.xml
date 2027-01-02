@@ -117,7 +117,10 @@
     <string name="ui_system_keepalive_apps_title">"系統強制保活應用程式"</string>
     <string name="ui_keepalive_remove_warning_title">"移除保活應用程式"</string>
     <string name="ui_keepalive_remove_warning_body">"從保活名單移除該應用程式將導致該應用程式<annotation warning="no_bg_notify">無法接收後台通知</annotation>，該設定將隨本機數據分區持久保存且免 root 生效，請務必牢記並在需要時重新添加。"</string>
+    <string name="ui_keepalive_action_remove">"移除"</string>
+    <string name="ui_keepalive_action_remove_and_prohibit">"移除並禁止後台運行"</string>
     <string name="ui_keepalive_removed">"已從保活名單移除"</string>
+    <string name="ui_keepalive_removed_and_prohibited">"已從保活名單移除並禁止後台運行"</string>
     <string name="ui_keepalive_added">"已添加到保活名單"</string>
     <string name="ui_keepalive_actions_subtitle">"為防止誤操作，未安裝的應用程式不會顯示，安裝對應應用程式後才會出現"</string>
     <string name="ui_keepalive_backup">"備份至檔案"</string>

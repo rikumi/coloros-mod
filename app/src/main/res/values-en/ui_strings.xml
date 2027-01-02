@@ -116,7 +116,10 @@
     <string name="ui_system_keepalive_apps_title">"System forced keep-alive apps"</string>
     <string name="ui_keepalive_remove_warning_title">"Remove keep-alive app"</string>
     <string name="ui_keepalive_remove_warning_body">"Removing this app from the keep-alive list will <annotation warning="no_bg_notify">prevent it from receiving background notifications</annotation>. This setting is saved persistently in the device data partition and remains effective without root. Please remember this change and re-add it when needed."</string>
+    <string name="ui_keepalive_action_remove">"Remove"</string>
+    <string name="ui_keepalive_action_remove_and_prohibit">"Remove and prohibit background activity"</string>
     <string name="ui_keepalive_removed">"Removed from keep-alive list"</string>
+    <string name="ui_keepalive_removed_and_prohibited">"Removed from keep-alive list and background activity prohibited"</string>
     <string name="ui_keepalive_added">"Added to keep-alive list"</string>
     <string name="ui_keepalive_actions_subtitle">"To prevent accidental changes, uninstalled apps are hidden until installed."</string>
     <string name="ui_keepalive_backup">"Back up to file"</string>

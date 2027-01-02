@@ -25,6 +25,12 @@
     <string name="battery_scan_detected_format">Detected: %1$s</string>
     <string name="battery_scan_root_title">Root permission</string>
     <string name="battery_scan_root_warn">Root required for system scan and fixes</string>
+    <string name="battery_scan_screen_off_title_hm">Last screen-off %1$dh %2$dm, drained %3$d mAh</string>
+    <string name="battery_scan_screen_off_title_m">Last screen-off %1$dm, drained %2$d mAh</string>
+    <string name="battery_scan_screen_off_summary">Avg %1$sW, %2$s</string>
+    <string name="battery_scan_screen_off_level_low">low drain</string>
+    <string name="battery_scan_screen_off_level_mid">moderate drain</string>
+    <string name="battery_scan_screen_off_level_high">high drain</string>
     <string name="battery_scan_mcast_title">Wireless ADB multicast lock</string>
     <string name="battery_scan_mcast_ok">Wireless ADB off, no active lock</string>
     <string name="battery_scan_mcast_warn_adb">Wireless ADB on; turn off when idle</string>
@@ -69,6 +75,7 @@
     <string name="battery_agg_deep_doze_sub">Enter deep Doze 1 min after screen off</string>
     <string name="battery_agg_standby_title">Forced app standby mode</string>
     <string name="battery_agg_standby_sub">Throttle non-foreground app scheduling</string>
+    <string name="battery_agg_unlock_blacklist_title">Disable battery optimization blacklist</string>
     <string name="privacy_opt_title">Privacy protection</string>
     <string name="privacy_opt_group_scan">Privacy risk scan</string>
     <string name="privacy_opt_group_scan_running">Scanning privacy exposure…</string>

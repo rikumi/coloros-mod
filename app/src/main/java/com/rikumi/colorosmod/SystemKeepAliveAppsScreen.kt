@@ -67,6 +67,12 @@ private const val KEEPALIVE_PRIMARY_XML_PATH =
     "/data/oplus/os/data/oplus/os/config/sys_hide_prohibit_app_list.xml"
 private const val KEEPALIVE_MIRROR_XML_PATH =
     "/data/oplus/os/config/sys_hide_prohibit_app_list.xml"
+private const val ALLOW_PROHIBIT_XML_PATH =
+    "/data/oplus/os/battery/allow_prohibit_app.xml"
+private const val BLACK_HANS_DYNAMIC_XML_PATH =
+    "/data/oplus/os/bpm/blackHansDynamic.xml"
+private const val BPM_WHITELIST_XML_PATH =
+    "/data/oplus/os/bpm/bpm.xml"
 
 private const val KEEPALIVE_BACKUP_FILENAME = "sys_hide_prohibit_app_list.xml"
 private const val KEEPALIVE_BACKUP_MAX_BYTES = 1024 * 1024
@@ -115,6 +121,11 @@ private data class KeepAliveAppEntry(
     val pkg: String,
     val label: String,
     val icon: Bitmap?,
+)
+
+private data class PendingKeepAliveRemove(
+    val app: KeepAliveAppEntry,
+    val prohibitBackground: Boolean,
 )
 
 private data class KeepAliveScreenState(
@@ -312,6 +323,235 @@ private fun loadSystemKeepAliveState(ctx: Context): KeepAliveScreenState {
     )
 }
 
+private fun updateProtectedProhibitPref(ctx: Context, pkg: String, prohibit: Boolean) {
+    val prefs = ctx.settingsPrefs()
+    val existing = prefs.getStringSet(SettingsProvider.PREF_BATTERY_PROTECTED_PROHIBIT_PKGS, null)
+    val updated = if (existing != null) HashSet(existing) else HashSet()
+    val changed = if (prohibit) updated.add(pkg) else updated.remove(pkg)
+    if (changed && prefs.edit()
+            .putStringSet(SettingsProvider.PREF_BATTERY_PROTECTED_PROHIBIT_PKGS, updated)
+            .commit()
+    ) {
+        SettingsProvider.notifySettingsChanged(ctx)
+    }
+}
+
+private data class AllowProhibitLists(
+    val allow: MutableList<String>,
+    val prohibit: MutableList<String>,
+    val intelligent: MutableList<String>,
+)
+
+private fun parseAllowProhibitLists(xml: String): AllowProhibitLists {
+    val allow = mutableListOf<String>()
+    val prohibit = mutableListOf<String>()
+    val intelligent = mutableListOf<String>()
+    runCatching {
+        val parser = Xml.newPullParser()
+        parser.setInput(StringReader(xml))
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG) {
+                val tag = parser.name
+                if (tag == "allow" || tag == "prohibit" || tag == "intelligent") {
+                    if (parser.next() == XmlPullParser.TEXT) {
+                        val text = parser.text?.trim()
+                        if (!text.isNullOrEmpty()) {
+                            when (tag) {
+                                "allow" -> if (text !in allow) allow.add(text)
+                                "prohibit" -> if (text !in prohibit) prohibit.add(text)
+                                "intelligent" -> if (text !in intelligent) intelligent.add(text)
+                            }
+                        }
+                    }
+                }
+            }
+            event = parser.next()
+        }
+    }
+    return AllowProhibitLists(allow, prohibit, intelligent)
+}
+
+private fun buildAllowProhibitXml(lists: AllowProhibitLists): String {
+    val baos = ByteArrayOutputStream()
+    val ser = Xml.newSerializer()
+    ser.setOutput(baos, "UTF-8")
+    ser.startDocument(null, true)
+    ser.startTag(null, "gs")
+    ser.startTag(null, "filter-name")
+    ser.text("allow_prohibit")
+    ser.endTag(null, "filter-name")
+    for (p in lists.allow) {
+        ser.startTag(null, "allow")
+        ser.text(p)
+        ser.endTag(null, "allow")
+    }
+    for (p in lists.prohibit) {
+        ser.startTag(null, "prohibit")
+        ser.text(p)
+        ser.endTag(null, "prohibit")
+    }
+    for (p in lists.intelligent) {
+        ser.startTag(null, "intelligent")
+        ser.text(p)
+        ser.endTag(null, "intelligent")
+    }
+    ser.endTag(null, "gs")
+    ser.endDocument()
+    ser.flush()
+    return baos.toString(Charsets.UTF_8.name())
+}
+
+private fun readAllowProhibitXml(): String? {
+    val out = runRoot(
+        """
+        if [ -s "$ALLOW_PROHIBIT_XML_PATH" ]; then
+          echo "EXISTS=1"
+          cat "$ALLOW_PROHIBIT_XML_PATH"
+        else
+          echo "EXISTS=0"
+        fi
+        """.trimIndent(),
+    ) ?: return null
+    val lines = out.lines()
+    val idx = lines.indexOfFirst { it.startsWith("EXISTS=") }
+    if (idx < 0 || lines[idx].trim() != "EXISTS=1" || idx + 1 >= lines.size) return null
+    return lines.subList(idx + 1, lines.size).joinToString("\n")
+}
+
+private fun writeAllowProhibitXml(lists: AllowProhibitLists): Boolean {
+    val xml = buildAllowProhibitXml(lists)
+    val b64 = Base64.encodeToString(xml.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+    val out = runRoot(
+        """
+        set -e
+        target="$ALLOW_PROHIBIT_XML_PATH"
+        dir=$(dirname "${'$'}target")
+        if [ ! -d "${'$'}dir" ]; then
+          mkdir -p "${'$'}dir"
+          chown system:system "${'$'}dir" 2>/dev/null || true
+          chmod 0755 "${'$'}dir" 2>/dev/null || true
+        fi
+        tmp="${'$'}target.tmp.${'$'}${'$'}"
+        echo '$b64' | base64 -d > "${'$'}tmp"
+        if [ ! -s "${'$'}tmp" ]; then
+          rm -f "${'$'}tmp"
+          exit 1
+        fi
+        if [ -f "${'$'}target" ]; then
+          chown --reference="${'$'}target" "${'$'}tmp" 2>/dev/null || chown system:system "${'$'}tmp" 2>/dev/null || true
+          chmod --reference="${'$'}target" "${'$'}tmp" 2>/dev/null || chmod 0644 "${'$'}tmp" 2>/dev/null || true
+          chcon --reference="${'$'}target" "${'$'}tmp" 2>/dev/null || true
+        else
+          chown system:system "${'$'}tmp" 2>/dev/null || true
+          chmod 0644 "${'$'}tmp" 2>/dev/null || true
+        fi
+        mv -f "${'$'}tmp" "${'$'}target"
+        command -v restorecon >/dev/null 2>&1 && restorecon "${'$'}target" 2>/dev/null || true
+        echo "WRITE_OK"
+        """.trimIndent(),
+    ) ?: return false
+    return out.contains("WRITE_OK")
+}
+
+private fun prohibitAppBackground(ctx: Context, pkg: String) {
+    if (!VALID_PKG_REGEX.matches(pkg)) return
+    val rawXml = readAllowProhibitXml()
+    val lists = if (!rawXml.isNullOrBlank()) {
+        parseAllowProhibitLists(rawXml)
+    } else {
+        AllowProhibitLists(mutableListOf(), mutableListOf(), mutableListOf())
+    }
+    lists.allow.remove(pkg)
+    lists.intelligent.remove(pkg)
+    if (pkg !in lists.prohibit) {
+        lists.prohibit.add(pkg)
+    }
+    writeAllowProhibitXml(lists)
+    runRoot(
+        """
+        cmd appops set "$pkg" RUN_IN_BACKGROUND ignore 2>/dev/null || true
+        cmd appops set "$pkg" RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true
+        dumpsys deviceidle whitelist "-$pkg" >/dev/null 2>&1 || true
+        if [ -f "$BPM_WHITELIST_XML_PATH" ] && grep -Fq 'att="$pkg"' "$BPM_WHITELIST_XML_PATH"; then
+          tmp="$BPM_WHITELIST_XML_PATH.cm_tmp"
+          grep -Fv 'att="$pkg"' "$BPM_WHITELIST_XML_PATH" > "${'$'}tmp" 2>/dev/null && {
+            chown --reference="$BPM_WHITELIST_XML_PATH" "${'$'}tmp" 2>/dev/null || chown system:system "${'$'}tmp" 2>/dev/null || true
+            chmod --reference="$BPM_WHITELIST_XML_PATH" "${'$'}tmp" 2>/dev/null || chmod 0644 "${'$'}tmp" 2>/dev/null || true
+            chcon --reference="$BPM_WHITELIST_XML_PATH" "${'$'}tmp" 2>/dev/null || true
+            mv -f "${'$'}tmp" "$BPM_WHITELIST_XML_PATH"
+            command -v restorecon >/dev/null 2>&1 && restorecon "$BPM_WHITELIST_XML_PATH" 2>/dev/null || true
+          } || rm -f "${'$'}tmp"
+        fi
+        if [ -f "$BLACK_HANS_DYNAMIC_XML_PATH" ] && ! grep -Fq 'att="$pkg"' "$BLACK_HANS_DYNAMIC_XML_PATH"; then
+          tmp="$BLACK_HANS_DYNAMIC_XML_PATH.cm_tmp"
+          awk -v pkg="$pkg" '
+            { lines[NR] = ${'$'}0; if (${'$'}0 ~ /<\/[A-Za-z0-9_-]+>[[:space:]]*$/) last_close = NR }
+            END {
+              for (i = 1; i <= NR; i++) {
+                if (i == last_close) {
+                  print "    <p att=\"" pkg "\" />"
+                }
+                print lines[i]
+              }
+            }
+          ' "$BLACK_HANS_DYNAMIC_XML_PATH" > "${'$'}tmp" 2>/dev/null && [ -s "${'$'}tmp" ] && {
+            chown --reference="$BLACK_HANS_DYNAMIC_XML_PATH" "${'$'}tmp" 2>/dev/null || chown system:system "${'$'}tmp" 2>/dev/null || true
+            chmod --reference="$BLACK_HANS_DYNAMIC_XML_PATH" "${'$'}tmp" 2>/dev/null || chmod 0644 "${'$'}tmp" 2>/dev/null || true
+            chcon --reference="$BLACK_HANS_DYNAMIC_XML_PATH" "${'$'}tmp" 2>/dev/null || true
+            mv -f "${'$'}tmp" "$BLACK_HANS_DYNAMIC_XML_PATH"
+            command -v restorecon >/dev/null 2>&1 && restorecon "$BLACK_HANS_DYNAMIC_XML_PATH" 2>/dev/null || true
+          } || rm -f "${'$'}tmp"
+        fi
+        """.trimIndent(),
+    )
+    updateProtectedProhibitPref(ctx, pkg, prohibit = true)
+}
+
+private fun restoreAppToIntelligentIfProhibited(ctx: Context, pkg: String) {
+    if (!VALID_PKG_REGEX.matches(pkg)) return
+    val rawXml = readAllowProhibitXml()
+    val lists = if (!rawXml.isNullOrBlank()) parseAllowProhibitLists(rawXml) else null
+    val inProhibitXml = lists != null && pkg in lists.prohibit
+    val inProtectedPref = ctx.settingsPrefs()
+        .getStringSet(SettingsProvider.PREF_BATTERY_PROTECTED_PROHIBIT_PKGS, emptySet())
+        .orEmpty()
+        .contains(pkg)
+    val appOpsState = runRoot(
+        """
+        cmd appops get "$pkg" RUN_IN_BACKGROUND 2>/dev/null
+        cmd appops get "$pkg" RUN_ANY_IN_BACKGROUND 2>/dev/null
+        """.trimIndent(),
+    ).orEmpty()
+    val isAppOpsProhibited = appOpsState.contains("ignore") || appOpsState.contains("deny")
+    if (!inProhibitXml && !inProtectedPref && !isAppOpsProhibited) {
+        return
+    }
+    if (inProhibitXml && lists != null) {
+        lists.prohibit.remove(pkg)
+        writeAllowProhibitXml(lists)
+    }
+    runRoot(
+        """
+        cmd appops set "$pkg" RUN_IN_BACKGROUND allow 2>/dev/null || true
+        cmd appops set "$pkg" RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true
+        if [ -f "$BLACK_HANS_DYNAMIC_XML_PATH" ] && grep -Fq 'att="$pkg"' "$BLACK_HANS_DYNAMIC_XML_PATH"; then
+          tmp="$BLACK_HANS_DYNAMIC_XML_PATH.cm_tmp"
+          grep -Fv 'att="$pkg"' "$BLACK_HANS_DYNAMIC_XML_PATH" > "${'$'}tmp" 2>/dev/null && {
+            chown --reference="$BLACK_HANS_DYNAMIC_XML_PATH" "${'$'}tmp" 2>/dev/null || chown system:system "${'$'}tmp" 2>/dev/null || true
+            chmod --reference="$BLACK_HANS_DYNAMIC_XML_PATH" "${'$'}tmp" 2>/dev/null || chmod 0644 "${'$'}tmp" 2>/dev/null || true
+            chcon --reference="$BLACK_HANS_DYNAMIC_XML_PATH" "${'$'}tmp" 2>/dev/null || true
+            mv -f "${'$'}tmp" "$BLACK_HANS_DYNAMIC_XML_PATH"
+            command -v restorecon >/dev/null 2>&1 && restorecon "$BLACK_HANS_DYNAMIC_XML_PATH" 2>/dev/null || true
+          } || rm -f "${'$'}tmp"
+        fi
+        """.trimIndent(),
+    )
+    if (inProtectedPref) {
+        updateProtectedProhibitPref(ctx, pkg, prohibit = false)
+    }
+}
+
 private fun writeSystemKeepAliveConfig(packages: List<String>, version: Int): Boolean {
     val xml = buildKeepAliveXml(version, packages)
     val b64 = Base64.encodeToString(xml.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
@@ -444,7 +684,7 @@ internal fun SystemKeepAliveAppsScreen(
     var state by remember { mutableStateOf<KeepAliveScreenState?>(null) }
     var modified by remember { mutableStateOf(isKeepAliveConfigModified(ctx)) }
     var choices by remember { mutableStateOf<List<KeepAliveAppEntry>?>(null) }
-    var pendingRemove by remember { mutableStateOf<KeepAliveAppEntry?>(null) }
+    var pendingRemove by remember { mutableStateOf<PendingKeepAliveRemove?>(null) }
     var confirmRestoreOfficial by remember { mutableStateOf(false) }
     var promptEnableBattery by remember { mutableStateOf(false) }
 
@@ -478,12 +718,17 @@ internal fun SystemKeepAliveAppsScreen(
         targetVersion: Int,
         successToastRes: Int,
         exitPicking: Boolean = false,
+        afterWriteIo: (() -> Unit)? = null,
     ) {
         if (busy) return
         busy = true
         scope.launch {
             val ok = withContext(Dispatchers.IO) {
-                writeSystemKeepAliveConfig(targetPackages, targetVersion)
+                val written = writeSystemKeepAliveConfig(targetPackages, targetVersion)
+                if (written) {
+                    afterWriteIo?.invoke()
+                }
+                written
             }
             if (ok) {
                 setKeepAliveConfigModified(ctx, true)
@@ -653,6 +898,9 @@ internal fun SystemKeepAliveAppsScreen(
                                         targetVersion = current.version,
                                         successToastRes = R.string.ui_keepalive_added,
                                         exitPicking = true,
+                                        afterWriteIo = {
+                                            restoreAppToIntelligentIfProhibited(ctx, app.pkg)
+                                        },
                                     )
                                 },
                             )
@@ -716,10 +964,12 @@ internal fun SystemKeepAliveAppsScreen(
                                     last = index == current.installedEntries.lastIndex,
                                 ) {
                                     if (index > 0) SettingsItemDivider()
-                                    KeepAliveAppRow(
+                                    KeepAliveActionRow(
                                         app = app,
                                         enabled = !busy,
-                                        onClick = { pendingRemove = app },
+                                        onSelectRemove = { prohibitBg ->
+                                            pendingRemove = PendingKeepAliveRemove(app, prohibitBg)
+                                        },
                                     )
                                 }
                             }
@@ -745,11 +995,20 @@ internal fun SystemKeepAliveAppsScreen(
             onConfirm = {
                 pendingRemove = null
                 val current = state ?: return@SettingsConfirmDialog
-                val nextPackages = current.packages.filterNot { it == target.pkg }
+                val nextPackages = current.packages.filterNot { it == target.app.pkg }
                 applyPackageMutation(
                     targetPackages = nextPackages,
                     targetVersion = current.version,
-                    successToastRes = R.string.ui_keepalive_removed,
+                    successToastRes = if (target.prohibitBackground) {
+                        R.string.ui_keepalive_removed_and_prohibited
+                    } else {
+                        R.string.ui_keepalive_removed
+                    },
+                    afterWriteIo = if (target.prohibitBackground) {
+                        { prohibitAppBackground(ctx, target.app.pkg) }
+                    } else {
+                        null
+                    },
                 )
             },
         )
@@ -837,6 +1096,35 @@ internal fun SystemKeepAliveAppsScreen(
                     }
                 }
             },
+        )
+    }
+}
+
+@Composable
+private fun KeepAliveActionRow(
+    app: KeepAliveAppEntry,
+    enabled: Boolean,
+    onSelectRemove: (prohibitBackground: Boolean) -> Unit,
+) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        KeepAliveAppRow(
+            app = app,
+            enabled = enabled,
+            onClick = { if (enabled) expanded = true },
+        )
+        SettingsRowActionMenu(
+            expanded = expanded && enabled,
+            onDismiss = { expanded = false },
+            items = listOf(
+                ActionMenuItem(ctx.getString(R.string.ui_keepalive_action_remove)) {
+                    onSelectRemove(false)
+                },
+                ActionMenuItem(ctx.getString(R.string.ui_keepalive_action_remove_and_prohibit)) {
+                    onSelectRemove(true)
+                },
+            ),
         )
     }
 }

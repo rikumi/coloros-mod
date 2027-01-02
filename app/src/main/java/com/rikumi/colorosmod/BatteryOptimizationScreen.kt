@@ -74,6 +74,13 @@ private const val AON_DISABLED_JSON =
 
 private val SCAN_PASS_GREEN = Color(0xFF28B463)
 private val SCAN_WARN_ORANGE = Color(0xFFF59E0B)
+private val SCAN_HIGH_RED = Color(0xFFEF4444)
+
+private const val SCREEN_OFF_MIN_DURATION_MS = 60_000L
+private const val SCREEN_OFF_NOMINAL_VOLTAGE_V = 3.85
+// Equivalent to ~5 mAh/min and ~10 mAh/min at nominal single-cell voltage (~4.0V).
+private const val SCREEN_OFF_LOW_POWER_W = 1.2
+private const val SCREEN_OFF_MODERATE_POWER_W = 2.4
 
 private val GMS_REDUNDANT_SERVICES = listOf(
     "com.google.android.gms/.cast.media.CastMediaRoute2ProviderService_Persistent",
@@ -193,7 +200,13 @@ private val NETWORK_POWER_OVERLAY_PACKAGES = listOf(
     "com.mediatek.wifi.system.mainline.resources.overlay",
 )
 
-internal enum class BatteryScanSeverity { PASS, WARN, NEUTRAL }
+internal enum class BatteryScanSeverity { PASS, MODERATE, WARN, HIGH, NEUTRAL }
+
+private data class LastScreenOffStats(
+    val durationMs: Long,
+    val drainMah: Double,
+    val avgWatts: Double,
+)
 
 private enum class BatteryQuickFix {
     NONE,
@@ -219,6 +232,7 @@ private data class BatteryScanItem(
 
 private data class BatterySnapshot(
     val hasRoot: Boolean = false,
+    val lastScreenOff: LastScreenOffStats? = null,
     val adbWifiEnabled: Boolean = false,
     val adbWifiAutoOffEnabled: Boolean = false,
     val multicastLockCount: Int = 0,
@@ -380,6 +394,375 @@ internal val ScanNeutralCircleIcon: ImageVector by lazy {
     }.build()
 }
 
+internal val ScanModerateCircleIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "ScanModerateCircleIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(fill = SolidColor(SCAN_WARN_ORANGE), pathFillType = PathFillType.NonZero) {
+            moveTo(12f, 2f)
+            arcToRelative(10f, 10f, 0f, true, false, 0f, 20f)
+            arcToRelative(10f, 10f, 0f, true, false, 0f, -20f)
+            close()
+        }
+        path(fill = SolidColor(Color.White)) {
+            moveTo(12f, 6.4f)
+            arcToRelative(1.25f, 1.25f, 0f, true, false, 0f, 2.5f)
+            arcToRelative(1.25f, 1.25f, 0f, true, false, 0f, -2.5f)
+            close()
+        }
+        path(
+            stroke = SolidColor(Color.White),
+            strokeLineWidth = 2.2f,
+            strokeLineCap = StrokeCap.Round,
+        ) {
+            moveTo(12f, 11.2f)
+            verticalLineTo(17.0f)
+        }
+    }.build()
+}
+
+internal val ScanHighCircleIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "ScanHighCircleIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(fill = SolidColor(SCAN_HIGH_RED), pathFillType = PathFillType.NonZero) {
+            moveTo(12f, 2f)
+            arcToRelative(10f, 10f, 0f, true, false, 0f, 20f)
+            arcToRelative(10f, 10f, 0f, true, false, 0f, -20f)
+            close()
+        }
+        path(
+            stroke = SolidColor(Color.White),
+            strokeLineWidth = 2.2f,
+            strokeLineCap = StrokeCap.Round,
+        ) {
+            moveTo(12f, 7.5f)
+            verticalLineTo(13.2f)
+        }
+        path(fill = SolidColor(Color.White)) {
+            moveTo(12f, 15.6f)
+            arcToRelative(1.25f, 1.25f, 0f, true, false, 0f, 2.5f)
+            arcToRelative(1.25f, 1.25f, 0f, true, false, 0f, -2.5f)
+            close()
+        }
+    }.build()
+}
+
+private val HIST_DAYS_RE = Regex("(\\d+)d")
+private val HIST_HOURS_RE = Regex("(\\d+)h")
+private val HIST_MINS_RE = Regex("(\\d+)m(?!s)")
+private val HIST_SECS_RE = Regex("(\\d+)s")
+private val HIST_MS_RE = Regex("(\\d+)ms")
+private val HIST_LEVEL_RE = Regex("^\\d{1,3}$")
+private val HIST_F2_DATE_RE = Regex("^(\\d{2})-(\\d{2})$")
+private val HIST_F2_TIME_RE = Regex("^(\\d{2}):(\\d{2}):(\\d{2})\\.(\\d{3})$")
+private val HIST_RESET_YEAR_RE = Regex("RESET:TIME:\\s*(\\d{4})-(\\d{2})-(\\d{2})")
+
+private fun parseBatteryHistoryTimeMs(token: String): Long? {
+    if (token == "0") return 0L
+    if (!token.startsWith("+")) return null
+    val body = token.substring(1)
+    var total = 0L
+    var matched = false
+    HIST_DAYS_RE.find(body)?.groupValues?.get(1)?.toLongOrNull()?.let {
+        total += it * 86_400_000L
+        matched = true
+    }
+    HIST_HOURS_RE.find(body)?.groupValues?.get(1)?.toLongOrNull()?.let {
+        total += it * 3_600_000L
+        matched = true
+    }
+    HIST_MINS_RE.find(body)?.groupValues?.get(1)?.toLongOrNull()?.let {
+        total += it * 60_000L
+        matched = true
+    }
+    HIST_SECS_RE.find(body)?.groupValues?.get(1)?.toLongOrNull()?.let {
+        total += it * 1_000L
+        matched = true
+    }
+    HIST_MS_RE.find(body)?.groupValues?.get(1)?.toLongOrNull()?.let {
+        total += it
+        matched = true
+    }
+    return if (matched) total else null
+}
+
+private fun parseFormat2WallTimeMs(
+    dateToken: String,
+    timeToken: String,
+    year: Int,
+): Pair<Int, Long>? {
+    val dm = HIST_F2_DATE_RE.matchEntire(dateToken) ?: return null
+    val tm = HIST_F2_TIME_RE.matchEntire(timeToken) ?: return null
+    val month = dm.groupValues[1].toIntOrNull() ?: return null
+    val day = dm.groupValues[2].toIntOrNull() ?: return null
+    val hour = tm.groupValues[1].toIntOrNull() ?: return null
+    val minute = tm.groupValues[2].toIntOrNull() ?: return null
+    val second = tm.groupValues[3].toIntOrNull() ?: return null
+    val millis = tm.groupValues[4].toIntOrNull() ?: return null
+    val cal = java.util.Calendar.getInstance().apply {
+        clear()
+        set(year, month - 1, day, hour, minute, second)
+        set(java.util.Calendar.MILLISECOND, millis)
+    }
+    return month to cal.timeInMillis
+}
+
+private fun normalizeSingleCellVoltageV(voltMv: Int): Double? = when {
+    voltMv in 2500..4700 -> voltMv / 1000.0
+    voltMv in 5000..9400 -> voltMv / 2000.0
+    else -> null
+}
+
+private fun formatPowerWatts(watts: Double): String {
+    val safe = watts.coerceAtLeast(0.0)
+    val rounded = kotlin.math.round(safe * 100.0) / 100.0
+    val formatted = String.format(java.util.Locale.US, "%.2f", rounded)
+    return formatted.trimEnd('0').trimEnd('.')
+}
+
+private fun parseLastScreenOffStats(
+    histLines: List<String>,
+    batteryCapacityMah: Double,
+): LastScreenOffStats? {
+    var lastValid: LastScreenOffStats? = null
+    var curYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+    var lastF2Month = -1
+    var curMs = -1L
+    var curChargeMah = -1
+    var curVoltMv = -1
+    var curLevel = -1
+    var plugged = false
+    var charging = false
+    var screenOn: Boolean? = null
+    var awaitingInitialStateAfterReset = false
+
+    var offStartMs = -1L
+    var offStartChargeMah = -1
+    var offStartChargeSettled = false
+    var offStartVoltMv = -1
+    var offStartVoltSettled = false
+    var offStartLevel = -1
+    var offHadCharging = false
+
+    for (rawLine in histLines) {
+        val line = rawLine.trim()
+        if (line.isEmpty()) continue
+        if (line.contains("RESET:TIME:") || line.contains(" SHUTDOWN") || line.contains(" START")) {
+            HIST_RESET_YEAR_RE.find(line)?.let { m ->
+                m.groupValues[1].toIntOrNull()?.let { curYear = it }
+                m.groupValues[2].toIntOrNull()?.let { lastF2Month = it }
+            }
+            curMs = -1L
+            curChargeMah = -1
+            curVoltMv = -1
+            curLevel = -1
+            plugged = false
+            charging = false
+            screenOn = null
+            awaitingInitialStateAfterReset = line.contains("RESET:TIME:")
+            offStartMs = -1L
+            offStartChargeMah = -1
+            offStartChargeSettled = false
+            offStartVoltMv = -1
+            offStartVoltSettled = false
+            offStartLevel = -1
+            offHadCharging = false
+            continue
+        }
+        val tokens = line.split(Regex("\\s+"))
+        if (tokens.size < 3) continue
+
+        val timeMs: Long
+        var startIdx: Int
+        val f2Parsed = parseFormat2WallTimeMs(tokens[0], tokens[1], curYear)
+        if (f2Parsed != null) {
+            val (month, rawEpochMs) = f2Parsed
+            if (lastF2Month == 12 && month == 1) {
+                curYear += 1
+                timeMs = parseFormat2WallTimeMs(tokens[0], tokens[1], curYear)?.second ?: rawEpochMs
+            } else {
+                timeMs = rawEpochMs
+            }
+            lastF2Month = month
+            startIdx = 2
+        } else {
+            timeMs = parseBatteryHistoryTimeMs(tokens[0]) ?: continue
+            startIdx = 1
+            if (startIdx < tokens.size && tokens[startIdx].startsWith("(") && tokens[startIdx].endsWith(")")) {
+                startIdx++
+            }
+        }
+
+        if (curMs >= 0L && timeMs < curMs) {
+            offStartMs = -1L
+            offStartChargeMah = -1
+            offStartChargeSettled = false
+            offStartVoltMv = -1
+            offStartVoltSettled = false
+            offStartLevel = -1
+            offHadCharging = false
+        }
+        curMs = timeMs
+
+        if (startIdx < tokens.size && HIST_LEVEL_RE.matches(tokens[startIdx])) {
+            val lvl = tokens[startIdx].toIntOrNull()
+            if (lvl != null && lvl in 0..100) {
+                curLevel = lvl
+            }
+            startIdx++
+        }
+
+        var sawScreenOn = false
+        var sawScreenOff = false
+        var sawChargeOnLine = false
+        var sawVoltOnLine = false
+        var hasBaselineFields = false
+        for (i in startIdx until tokens.size) {
+            val tok = tokens[i]
+            when {
+                tok == "+screen" -> sawScreenOn = true
+                tok == "-screen" -> sawScreenOff = true
+                tok == "+charging" -> charging = true
+                tok == "-charging" -> charging = false
+                tok.startsWith("status=") -> {
+                    hasBaselineFields = true
+                    charging = (tok == "status=charging")
+                }
+                tok.startsWith("plug=") -> {
+                    hasBaselineFields = true
+                    plugged = (tok != "plug=none")
+                }
+                tok.startsWith("plugged=") -> {
+                    hasBaselineFields = true
+                    plugged = (tok != "plugged=none")
+                }
+                tok.startsWith("charge=") -> {
+                    tok.removePrefix("charge=").toIntOrNull()?.takeIf { it > 0 }?.let {
+                        curChargeMah = it
+                        sawChargeOnLine = true
+                    }
+                }
+                tok.startsWith("volt=") -> {
+                    tok.removePrefix("volt=").toIntOrNull()?.takeIf { it > 0 }?.let {
+                        curVoltMv = it
+                        sawVoltOnLine = true
+                    }
+                }
+            }
+        }
+
+        val isChargingNow = plugged || charging
+
+        if (awaitingInitialStateAfterReset && hasBaselineFields) {
+            awaitingInitialStateAfterReset = false
+            if (sawScreenOn) {
+                screenOn = true
+                offStartMs = -1L
+            } else {
+                screenOn = false
+                offStartMs = curMs
+                offStartChargeMah = curChargeMah
+                offStartChargeSettled = sawChargeOnLine
+                offStartVoltMv = curVoltMv
+                offStartVoltSettled = sawVoltOnLine
+                offStartLevel = curLevel
+                offHadCharging = isChargingNow
+            }
+            continue
+        }
+
+        if (sawScreenOff) {
+            screenOn = false
+            offStartMs = curMs
+            offStartChargeMah = curChargeMah
+            offStartChargeSettled = sawChargeOnLine
+            offStartVoltMv = curVoltMv
+            offStartVoltSettled = sawVoltOnLine
+            offStartLevel = curLevel
+            offHadCharging = isChargingNow
+        } else if (sawScreenOn) {
+            if (offStartMs >= 0L && !offHadCharging) {
+                val durationMs = curMs - offStartMs
+                if (durationMs >= SCREEN_OFF_MIN_DURATION_MS) {
+                    val drainMah = when {
+                        offStartChargeMah > 0 && curChargeMah > 0 && offStartChargeMah >= curChargeMah -> {
+                            (offStartChargeMah - curChargeMah).toDouble()
+                        }
+                        batteryCapacityMah > 0.0 && offStartLevel >= 0 && curLevel >= 0 && offStartLevel >= curLevel -> {
+                            batteryCapacityMah * (offStartLevel - curLevel) / 100.0
+                        }
+                        else -> null
+                    }
+                    if (drainMah != null && kotlin.math.round(drainMah) > 0L) {
+                        val vStart = normalizeSingleCellVoltageV(offStartVoltMv)
+                        val vEnd = normalizeSingleCellVoltageV(curVoltMv)
+                        val avgVoltageV = when {
+                            vStart != null && vEnd != null -> (vStart + vEnd) / 2.0
+                            vStart != null -> vStart
+                            vEnd != null -> vEnd
+                            else -> SCREEN_OFF_NOMINAL_VOLTAGE_V
+                        }
+                        val durationHours = durationMs / 3_600_000.0
+                        val avgWatts = (drainMah / 1000.0) * avgVoltageV / durationHours
+                        lastValid = LastScreenOffStats(
+                            durationMs = durationMs,
+                            drainMah = drainMah,
+                            avgWatts = avgWatts,
+                        )
+                    }
+                }
+            }
+            screenOn = true
+            offStartMs = -1L
+            offStartChargeMah = -1
+            offStartChargeSettled = false
+            offStartVoltMv = -1
+            offStartVoltSettled = false
+            offStartLevel = -1
+            offHadCharging = false
+        } else if (screenOn == false && offStartMs >= 0L) {
+            if (isChargingNow) {
+                offHadCharging = true
+            } else if (offHadCharging) {
+                offStartMs = curMs
+                offStartChargeMah = curChargeMah
+                offStartChargeSettled = sawChargeOnLine
+                offStartVoltMv = curVoltMv
+                offStartVoltSettled = sawVoltOnLine
+                offStartLevel = curLevel
+                offHadCharging = false
+            } else {
+                val sinceOffMs = curMs - offStartMs
+                // ColorOS settles the trailing screen-on charge/voltage sample ~20-500ms after -screen.
+                if (sawChargeOnLine && curChargeMah > 0
+                    && ((offStartChargeMah <= 0 && sinceOffMs <= 5_000L)
+                        || (!offStartChargeSettled && sinceOffMs <= 2_000L))
+                ) {
+                    offStartChargeMah = curChargeMah
+                    offStartChargeSettled = true
+                }
+                if (sawVoltOnLine && curVoltMv > 0
+                    && ((offStartVoltMv <= 0 && sinceOffMs <= 5_000L)
+                        || (!offStartVoltSettled && sinceOffMs <= 2_000L))
+                ) {
+                    offStartVoltMv = curVoltMv
+                    offStartVoltSettled = true
+                }
+            }
+        }
+    }
+    return lastValid
+}
+
 private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
     ensurePersistedOptimizationsForCurrentSystemServer(ctx)
     val hasCellular = ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
@@ -501,15 +884,44 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
           echo "CAL_MISS=1"
         fi
         echo "CHARGE_PROT=$(settings get system smart_charge_protection_switch_state 2>/dev/null)"
+        bat_cap=$(cat /sys/class/power_supply/battery/charge_full /sys/class/power_supply/battery/charge_full_design 2>/dev/null | head -n 1)
+        echo "BAT_CAP_RAW=${'$'}bat_cap"
+        echo "BAT_HIST_BEGIN"
+        dumpsys batterystats --history 2>/dev/null | grep -E 'RESET:TIME:| [+-]screen( |$)|charge=|volt=|status=|plug=' | tail -n 5000
+        echo "BAT_HIST_END"
     """.trimIndent()
     val raw = runRoot(script) ?: return BatterySnapshot(hasRoot = false, hasCellular = hasCellular)
-    val values = raw.lineSequence()
-        .mapNotNull { line ->
-            val idx = line.indexOf('=')
-            if (idx > 0) line.substring(0, idx).trim() to line.substring(idx + 1).trim() else null
+    val values = HashMap<String, String>()
+    val histLines = ArrayList<String>()
+    var inHist = false
+    for (line in raw.lineSequence()) {
+        val trimmed = line.trim()
+        if (trimmed == "BAT_HIST_BEGIN") {
+            inHist = true
+            continue
         }
-        .toMap()
+        if (trimmed == "BAT_HIST_END") {
+            inHist = false
+            continue
+        }
+        if (inHist) {
+            histLines.add(line)
+        } else {
+            val idx = line.indexOf('=')
+            if (idx > 0) {
+                values[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
+            }
+        }
+    }
     if (values["UID"] != "0") return BatterySnapshot(hasRoot = false, hasCellular = hasCellular)
+
+    val batCapRaw = values["BAT_CAP_RAW"]?.toLongOrNull() ?: 0L
+    val batCapMah = when {
+        batCapRaw > 100_000L -> batCapRaw / 1000.0
+        batCapRaw > 0L -> batCapRaw.toDouble()
+        else -> 5000.0
+    }
+    val lastScreenOff = parseLastScreenOffStats(histLines, batCapMah)
 
     val runningGms = values["GMS_RUN"]?.toIntOrNull() ?: 0
     val gmsInstalled = values["GMS_INST"] != "0"
@@ -540,6 +952,7 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
 
     return BatterySnapshot(
         hasRoot = true,
+        lastScreenOff = lastScreenOff,
         adbWifiEnabled = values["ADB_WIFI"] == "1",
         adbWifiAutoOffEnabled = ctx.settingsPrefs().getBoolean(
             com.rikumi.colorosmod.hooks.AdbWifiAutoOffHooks.KEY,
@@ -589,6 +1002,39 @@ private fun buildScanItems(ctx: Context, s: BatterySnapshot): List<BatteryScanIt
         )
     }
     val items = mutableListOf<BatteryScanItem>()
+    s.lastScreenOff?.let { stats ->
+        val totalMinutes = (stats.durationMs / 60_000L).toInt().coerceAtLeast(1)
+        val hours = totalMinutes / 60
+        val minutes = totalMinutes % 60
+        val drainRounded = kotlin.math.round(stats.drainMah).toInt().coerceAtLeast(0)
+        val powerText = formatPowerWatts(stats.avgWatts)
+        val (levelRes, severity) = when {
+            stats.avgWatts < SCREEN_OFF_LOW_POWER_W -> {
+                R.string.battery_scan_screen_off_level_low to BatteryScanSeverity.PASS
+            }
+            stats.avgWatts <= SCREEN_OFF_MODERATE_POWER_W -> {
+                R.string.battery_scan_screen_off_level_mid to BatteryScanSeverity.MODERATE
+            }
+            else -> {
+                R.string.battery_scan_screen_off_level_high to BatteryScanSeverity.HIGH
+            }
+        }
+        val title = if (hours > 0) {
+            ctx.getString(R.string.battery_scan_screen_off_title_hm, hours, minutes, drainRounded)
+        } else {
+            ctx.getString(R.string.battery_scan_screen_off_title_m, minutes, drainRounded)
+        }
+        items += BatteryScanItem(
+            id = "last_screen_off",
+            title = title,
+            summary = ctx.getString(
+                R.string.battery_scan_screen_off_summary,
+                powerText,
+                ctx.getString(levelRes),
+            ),
+            severity = severity,
+        )
+    }
     items += if (!s.adbWifiEnabled && s.multicastLockCount == 0) {
         BatteryScanItem(
             id = "mcast",
@@ -1057,7 +1503,58 @@ internal fun buildPersistedBatteryShell(ctx: Context, delayedOnly: Boolean = fal
     if (prefs.getBoolean(PREF_PERSIST_REDUNDANT_GMS, false)) {
         cmds += buildRedundantGmsDisableCommand()
     }
+    if (prefs.getBoolean(com.rikumi.colorosmod.hooks.BatteryBlacklistHooks.KEY, false)) {
+        val protectedPkgs = prefs.getStringSet(
+            SettingsProvider.PREF_BATTERY_PROTECTED_PROHIBIT_PKGS,
+            emptySet(),
+        ).orEmpty().filter { it.matches(Regex("^[A-Za-z0-9._-]+$")) }.sorted()
+        if (protectedPkgs.isNotEmpty()) {
+            cmds += buildProtectedProhibitRestoreCommand(protectedPkgs)
+        }
+    }
     return cmds.joinToString("; ")
+}
+
+private fun buildProtectedProhibitRestoreCommand(pkgs: List<String>): String {
+    val pkgList = pkgs.joinToString(" ")
+    return """
+        {
+        f=/data/oplus/os/battery/allow_prohibit_app.xml
+        changed=0
+        for p in $pkgList; do
+          pm path "${'$'}p" >/dev/null 2>&1 || continue
+          cmd appops set "${'$'}p" RUN_IN_BACKGROUND ignore 2>/dev/null || true
+          cmd appops set "${'$'}p" RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true
+          dumpsys deviceidle whitelist "-${'$'}p" >/dev/null 2>&1 || true
+          if [ -f "${'$'}f" ]; then
+            if ! grep -Fq "<prohibit>${'$'}p</prohibit>" "${'$'}f" || grep -Fq "<allow>${'$'}p</allow>" "${'$'}f"; then
+              tmp="${'$'}f.cm_tmp"
+              awk -v pkg="${'$'}p" '
+                BEGIN {
+                  pkg_re = pkg
+                  gsub(/\./, "\\.", pkg_re)
+                }
+                {
+                  gsub("<allow>" pkg_re "</allow>", "")
+                  gsub("<prohibit>" pkg_re "</prohibit>", "")
+                  gsub("<intelligent>" pkg_re "</intelligent>", "")
+                  if (!inserted && index(${'$'}0, "</gs>") > 0) {
+                    sub("</gs>", "<prohibit>" pkg "</prohibit></gs>")
+                    inserted = 1
+                  }
+                  print
+                }
+              ' "${'$'}f" > "${'$'}tmp" 2>/dev/null && mv "${'$'}tmp" "${'$'}f" && changed=1 || rm -f "${'$'}tmp"
+            fi
+          fi
+        done
+        if [ "${'$'}changed" = "1" ] && [ -f "${'$'}f" ]; then
+          chown system:system "${'$'}f" 2>/dev/null || true
+          chmod 644 "${'$'}f" 2>/dev/null || true
+          restorecon "${'$'}f" 2>/dev/null || true
+        fi
+        }
+    """.trimIndent()
 }
 
 @Composable
@@ -1073,6 +1570,14 @@ internal fun BatteryOptimizationScreen(
     var snapshot by remember { mutableStateOf<BatterySnapshot?>(null) }
     var scanning by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
+    var unlockPowerControlBlacklist by remember {
+        mutableStateOf(
+            ctx.settingsPrefs().getBoolean(
+                com.rikumi.colorosmod.hooks.BatteryBlacklistHooks.KEY,
+                false,
+            ),
+        )
+    }
 
     fun rescan() {
         scope.launch {
@@ -1259,6 +1764,19 @@ internal fun BatteryOptimizationScreen(
                         enabled = enabled,
                     )
                     SettingsItemDivider()
+                    SettingsSwitchPreference(
+                        checked = unlockPowerControlBlacklist,
+                        onCheckedChange = { target ->
+                            unlockPowerControlBlacklist = target
+                            ctx.settingsPrefs().edit()
+                                .putBoolean(com.rikumi.colorosmod.hooks.BatteryBlacklistHooks.KEY, target)
+                                .commit()
+                            SettingsProvider.notifySettingsChanged(ctx)
+                        },
+                        title = stringResource(R.string.battery_agg_unlock_blacklist_title),
+                        enabled = !busy,
+                    )
+                    SettingsItemDivider()
                     ArrowPreference(
                         title = stringResource(R.string.ui_system_keepalive_apps),
                         onClick = onOpenSystemKeepAliveApps,
@@ -1318,7 +1836,9 @@ internal fun BatteryScanRow(
 ) {
     val icon = when (severity) {
         BatteryScanSeverity.PASS -> ScanPassCircleIcon
+        BatteryScanSeverity.MODERATE -> ScanModerateCircleIcon
         BatteryScanSeverity.WARN -> ScanWarnCircleIcon
+        BatteryScanSeverity.HIGH -> ScanHighCircleIcon
         BatteryScanSeverity.NEUTRAL -> ScanNeutralCircleIcon
     }
     Row(

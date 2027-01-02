@@ -249,6 +249,31 @@ public class XposedInit extends XposedModule {
             "recents_swipe_up_kill_subsidiary_enabled";
     public static final String KEY_HIDDEN_LAUNCHER_APPS_ENABLED = HiddenLauncherApps.ENABLED;
     public static final String KEY_HIDE_ROOT_ENV_APPS_ENABLED = RootEnvironmentApps.ENABLED;
+    private static volatile Object[] sProtectedBatteryProhibitSnapshot =
+            new Object[]{null, java.util.Collections.emptySet()};
+
+    @SuppressWarnings("unchecked")
+    public static java.util.Set<String> getProtectedBatteryProhibitPackages() {
+        java.util.Map<String, Integer> settings = sSnapshot;
+        Object[] cached = sProtectedBatteryProhibitSnapshot;
+        if (cached[0] == settings) return (java.util.Set<String>) cached[1];
+        java.util.Set<String> packages = new java.util.HashSet<>();
+        if (Integer.valueOf(1).equals(settings.get(
+                com.rikumi.colorosmod.hooks.BatteryBlacklistHooks.KEY))) {
+            for (java.util.Map.Entry<String, Integer> entry : settings.entrySet()) {
+                String key = entry.getKey();
+                if (key.startsWith(SettingsProvider.BATTERY_PROHIBIT_PREFIX)
+                        && Integer.valueOf(1).equals(entry.getValue())) {
+                    String pkg = key.substring(SettingsProvider.BATTERY_PROHIBIT_PREFIX.length());
+                    if (!pkg.isEmpty()) packages.add(pkg);
+                }
+            }
+        }
+        java.util.Set<String> result = java.util.Collections.unmodifiableSet(packages);
+        sProtectedBatteryProhibitSnapshot = new Object[]{settings, result};
+        return result;
+    }
+
     private static volatile Object[] sRootEnvHiddenSnapshot =
             new Object[]{null, java.util.Collections.emptySet()};
 
@@ -1078,6 +1103,9 @@ public class XposedInit extends XposedModule {
         } else if ("com.coloros.weather2".equals(sHookedPackageName)) {
             try { WeatherHooks.cleanupForHotReload(); }
             catch (Throwable t) { log("weather hot reload cleanup failed: " + t); }
+        } else if ("com.oplus.battery".equals(sHookedPackageName)) {
+            try { com.rikumi.colorosmod.hooks.BatteryBlacklistHooks.cleanupForHotReload(); }
+            catch (Throwable t) { log("battery blacklist hot reload cleanup failed: " + t); }
         }
         try { XposedHelpers.cancelTrackedCallbacksAndAnimators(); }
         catch (Throwable t) { log("tracked callback cleanup failed: " + t); }
@@ -1469,6 +1497,18 @@ public class XposedInit extends XposedModule {
         if ("com.oplus.camera".equals(packageName)) {
             CameraHooks.hookCameraEarly(param.getDefaultClassLoader(), param.getApplicationInfo());
         }
+        if ("com.oplus.battery".equals(packageName)) {
+            sHookedPackageName = packageName;
+            XC_LoadPackage.LoadPackageParam lpparam = new XC_LoadPackage.LoadPackageParam();
+            lpparam.packageName = packageName;
+            lpparam.processName = sProcessName;
+            lpparam.classLoader = param.getDefaultClassLoader();
+            lpparam.appInfo = param.getApplicationInfo();
+            lpparam.isFirstApplication = param.isFirstPackage();
+            com.rikumi.colorosmod.hooks.BatteryBlacklistHooks.hook(lpparam);
+            // Keep package processing active so onPackageReady starts the settings loader once
+            // Application creation completes.
+        }
         if (!"com.android.launcher".equals(packageName)) return;
         synchronized (XposedInit.class) {
             if (sAppProcessHooked) return;
@@ -1560,6 +1600,7 @@ public class XposedInit extends XposedModule {
                 || "com.oplus.appdetail".equals(packageName)
                 || "com.android.providers.media.module".equals(packageName)
                 || "com.oplus.athena".equals(packageName)
+                || "com.oplus.battery".equals(packageName)
                 || "com.oplus.screenshot".equals(packageName)
                 || "com.oplus.screenrecorder".equals(packageName)
                 || "com.oplus.appplatform".equals(packageName);
@@ -1631,6 +1672,8 @@ public class XposedInit extends XposedModule {
             MediaProviderHooks.hookMediaProvider(lpparam);
         } else if ("com.oplus.athena".equals(lpparam.packageName)) {
             com.rikumi.colorosmod.hooks.RecentsClearMemoryHooks.hookAthena(lpparam);
+        } else if ("com.oplus.battery".equals(lpparam.packageName)) {
+            com.rikumi.colorosmod.hooks.BatteryBlacklistHooks.hook(lpparam);
         } else if ("com.oplus.screenshot".equals(lpparam.packageName)
                 || "com.oplus.screenrecorder".equals(lpparam.packageName)
                 || "com.oplus.appplatform".equals(lpparam.packageName)) {

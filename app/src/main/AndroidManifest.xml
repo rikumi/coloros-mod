@@ -34,6 +34,7 @@
         <package android:name="com.oplus.screenrecorder" />
         <package android:name="com.oplus.appplatform" />
         <package android:name="com.oplus.appdetail" />
+        <package android:name="com.oplus.battery" />
 
         <intent>
             <action android:name="android.intent.action.MAIN" />

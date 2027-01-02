@@ -12,6 +12,11 @@ public class SettingsProvider extends ContentProvider {
     private final ChargingInputReader chargingInputReader = new ChargingInputReader();
     public static final String AUTHORITY = "com.rikumi.colorosmod.settings";
     public static final String PREF_NAME = "settings";
+    public static final String PREF_BATTERY_PROTECTED_PROHIBIT_PKGS =
+            "battery_opt_protected_prohibit_pkgs";
+    public static final String BATTERY_PROHIBIT_PREFIX = "battery_opt_prohibit_pkg_";
+    public static final String METHOD_RECORD_BATTERY_PROHIBIT = "record_battery_prohibit_state";
+    public static final String EXTRA_PROHIBIT = "prohibit";
     // 一次性取回全部设置的特殊键, 供被 hook 进程后台预热(见 XposedInit#startSettingsLoader)。
     public static final String KEY_ALL = "__all__";
 
@@ -88,6 +93,16 @@ public class SettingsProvider extends ContentProvider {
                 out.put(SystemFontMounts.PACKAGES_CONFIGURED, 1);
                 for (Object pkg : (java.util.Set<?>) fontPackages) {
                     if (pkg instanceof String) out.put(SystemFontMounts.PACKAGE_PREFIX + pkg, 1);
+                }
+            }
+        }
+        if (sp.getBoolean(com.rikumi.colorosmod.hooks.BatteryBlacklistHooks.KEY, false)) {
+            Object prohibitPackages = all.get(PREF_BATTERY_PROTECTED_PROHIBIT_PKGS);
+            if (prohibitPackages instanceof java.util.Set<?>) {
+                for (Object pkg : (java.util.Set<?>) prohibitPackages) {
+                    if (pkg instanceof String && !((String) pkg).isEmpty()) {
+                        out.put(BATTERY_PROHIBIT_PREFIX + pkg, 1);
+                    }
                 }
             }
         }
@@ -200,6 +215,49 @@ public class SettingsProvider extends ContentProvider {
                 } finally { android.os.Binder.restoreCallingIdentity(identity); }
             }
             return result;
+        }
+        if (METHOD_RECORD_BATTERY_PROHIBIT.equals(method)) {
+            Context context = getContext();
+            if (context == null) return null;
+            int uid = android.os.Binder.getCallingUid();
+            boolean allowed = uid == android.os.Process.myUid()
+                    || uid == android.os.Process.SYSTEM_UID;
+            if (!allowed) {
+                try {
+                    allowed = uid == context.getPackageManager()
+                            .getPackageUid("com.oplus.battery", 0);
+                } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
+            }
+            if (!allowed) {
+                throw new SecurityException("Only com.oplus.battery may record prohibit state");
+            }
+            String pkg = arg != null ? arg.trim() : "";
+            if (pkg.isEmpty() || !pkg.matches("^[A-Za-z0-9._-]+$")) {
+                return new android.os.Bundle();
+            }
+            boolean prohibit = extras != null && extras.getBoolean(EXTRA_PROHIBIT, false);
+            SharedPreferences preferences = prefs();
+            if (preferences != null) {
+                synchronized (preferences) {
+                    java.util.Set<String> existing = preferences.getStringSet(
+                            PREF_BATTERY_PROTECTED_PROHIBIT_PKGS, null);
+                    java.util.Set<String> updated = existing != null
+                            ? new java.util.HashSet<>(existing)
+                            : new java.util.HashSet<>();
+                    boolean changed = prohibit ? updated.add(pkg) : updated.remove(pkg);
+                    if (changed && preferences.edit()
+                            .putStringSet(PREF_BATTERY_PROTECTED_PROHIBIT_PKGS, updated)
+                            .commit()) {
+                        long identity = android.os.Binder.clearCallingIdentity();
+                        try {
+                            notifySettingsChanged(context);
+                        } finally {
+                            android.os.Binder.restoreCallingIdentity(identity);
+                        }
+                    }
+                }
+            }
+            return new android.os.Bundle();
         }
         if (SystemFontMounts.METHOD_ENSURE.equals(method)) {
             Context context = getContext();
