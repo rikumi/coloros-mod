@@ -49,6 +49,9 @@
     <string name="battery_scan_logs_ok">基带、传感器与音频日志已降级</string>
     <string name="battery_scan_logs_warn">高频日志未降级，可能拉高 logd CPU</string>
     <string name="battery_scan_logs_warn_overridden">部分运行时音频或传感器日志已被系统恢复</string>
+    <string name="battery_scan_battery_pkg_title">系统电池管理</string>
+    <string name="battery_scan_battery_pkg_ok">系统电池管理已启用，后台省电管控正常</string>
+    <string name="battery_scan_battery_pkg_warn">com.oplus.battery 已停用，建议启用以保障省电与后台管控</string>
     <string name="battery_scan_cell_title">蜂窝网络省电与依赖</string>
     <string name="battery_scan_cell_title_wifi">网络功耗依赖组件</string>
     <string name="battery_scan_cell_ok">关键通信依赖与息屏自动回落 4G 均已启用</string>

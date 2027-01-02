@@ -48,6 +48,9 @@
     <string name="battery_scan_logs_ok">Radio, sensor &amp; audio logs throttled</string>
     <string name="battery_scan_logs_warn">Verbose logs active, raising logd CPU</string>
     <string name="battery_scan_logs_warn_overridden">Some runtime audio/sensor logs reset by system</string>
+    <string name="battery_scan_battery_pkg_title">System battery manager</string>
+    <string name="battery_scan_battery_pkg_ok">com.oplus.battery enabled, power control active</string>
+    <string name="battery_scan_battery_pkg_warn">com.oplus.battery is disabled; enable for power and background control</string>
     <string name="battery_scan_cell_title">Cellular power saving</string>
     <string name="battery_scan_cell_title_wifi">Network power dependencies</string>
     <string name="battery_scan_cell_ok">Radio power dependencies &amp; off-screen 4G fallback active</string>

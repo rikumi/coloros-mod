@@ -49,6 +49,9 @@
     <string name="battery_scan_logs_ok">基頻、感測器與音訊日誌已降級</string>
     <string name="battery_scan_logs_warn">高頻日誌未降級，可能拉高 logd CPU</string>
     <string name="battery_scan_logs_warn_overridden">部分執行時音訊或感測器日誌已被系統還原</string>
+    <string name="battery_scan_battery_pkg_title">系統電池管理</string>
+    <string name="battery_scan_battery_pkg_ok">系統電池管理已啟用，背景省電管控正常</string>
+    <string name="battery_scan_battery_pkg_warn">com.oplus.battery 已停用，建議啟用以保障省電與背景管控</string>
     <string name="battery_scan_cell_title">行動網路省電與相依元件</string>
     <string name="battery_scan_cell_title_wifi">網路功耗相依元件</string>
     <string name="battery_scan_cell_ok">關鍵通訊元件與熄螢幕自動回落 4G 均已啟用</string>

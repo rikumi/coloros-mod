@@ -796,6 +796,7 @@ private const val MASTER_TOGGLE_ANIM_MS = 350L
 internal fun parentSettingsPage(id: String?): String? = when (id) {
     HIDDEN_LAUNCHER_APPS_ID, ROOT_ENV_APPS_ID -> "hidden_apps"
     NAVIGATION_APPS_ID -> "navigation"
+    SYSTEM_KEEPALIVE_APPS_ID -> BATTERY_OPT_PAGE
     FONT_APPS_ID -> "system_fonts"
     LICENSES_PAGE -> ABOUT_PAGE
     else -> if (id?.startsWith("wifi_bssid:") == true) "storage" else null
@@ -931,6 +932,7 @@ fun SettingsScreen(resumeRequest: Int = 0) {
                     selectedCategoryId = when (openCategoryId) {
                         HIDDEN_LAUNCHER_APPS_ID, ROOT_ENV_APPS_ID -> "hidden_apps"
                         NAVIGATION_APPS_ID -> "navigation"
+                        SYSTEM_KEEPALIVE_APPS_ID -> BATTERY_OPT_PAGE
                         FONT_APPS_ID -> "system_fonts"
                         LICENSES_PAGE -> ABOUT_PAGE
                         else -> if (openCategoryId?.startsWith("wifi_bssid:") == true) "storage" else openCategoryId ?: "desktop"
@@ -1011,12 +1013,17 @@ private fun DetailPane(
     when (targetId) {
         ABOUT_PAGE -> AboutScreen(onBack = { navigate(null) }, onOpenLicenses = { navigate(LICENSES_PAGE) },
             showBack = showBack, onSettingsImported = onItemChanged)
-        BATTERY_OPT_PAGE -> BatteryOptimizationScreen(onBack = { navigate(null) }, showBack = showBack)
+        BATTERY_OPT_PAGE -> BatteryOptimizationScreen(
+            onBack = { navigate(null) },
+            onOpenSystemKeepAliveApps = { navigate(SYSTEM_KEEPALIVE_APPS_ID) },
+            showBack = showBack,
+        )
         PRIVACY_PROTECT_PAGE -> PrivacyProtectionScreen(onBack = { navigate(null) }, showBack = showBack)
         LICENSES_PAGE -> OpenSourceScreen(onBack = { navigate(ABOUT_PAGE) })
         HIDDEN_LAUNCHER_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("hidden_apps") })
         ROOT_ENV_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("hidden_apps") }, rootEnvApps = true)
         NAVIGATION_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("navigation") }, navigationApplications = true)
+        SYSTEM_KEEPALIVE_APPS_ID -> SystemKeepAliveAppsScreen(ctx = ctx, onBack = { navigate(BATTERY_OPT_PAGE) })
         FONT_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("system_fonts") }, fontApplications = true)
         DISABLED_APPS_ID -> DisabledAppsScreen(ctx = ctx, onBack = { navigate(null) }, showBack = showBack)
         HIDDEN_NOTIFICATIONS_ID -> HiddenNotificationsScreen(ctx = ctx, onBack = { navigate(null) }, showBack = showBack)

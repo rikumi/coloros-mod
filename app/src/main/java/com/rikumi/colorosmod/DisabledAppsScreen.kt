@@ -320,7 +320,7 @@ private fun DisabledAppsActionRow(
 }
 
 @Composable
-private fun disabledAppsWarningText(
+internal fun disabledAppsWarningText(
     @androidx.annotation.StringRes descriptionRes: Int,
 ): androidx.compose.ui.text.AnnotatedString {
     val description = androidx.compose.ui.platform.LocalContext.current.resources.getText(descriptionRes)

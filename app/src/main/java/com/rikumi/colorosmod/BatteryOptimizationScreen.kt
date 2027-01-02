@@ -43,6 +43,7 @@ import io.github.suqi8.coui.kmp.basic.Scaffold
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Back
+import io.github.suqi8.coui.kmp.preference.ArrowPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -201,6 +202,7 @@ private enum class BatteryQuickFix {
     FIX_GMS_ISSUES,
     FIX_WIFI_BT_SCAN,
     REDUCE_VERBOSE_LOGS,
+    ENABLE_BATTERY_PKG,
     FIX_CELLULAR_POWER,
     FIX_AOD_TAP_TO_SHOW,
     DISABLE_RESIDUAL_AON,
@@ -236,6 +238,8 @@ private data class BatterySnapshot(
     val aodAllDayEnabled: Boolean = false,
     val aodSwitchEnabled: Boolean = false,
     val hasCellular: Boolean = false,
+    val batteryPkgPresent: Boolean = false,
+    val batteryPkgDisabled: Boolean = false,
     val lightSmart5gEnabled: Boolean = false,
     val cellularPowerPkgPresent: Boolean = false,
     val disabledCellularPowerPkgs: List<String> = emptyList(),
@@ -469,6 +473,17 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
         done
         echo "CELL_PWR_PRESENT=${'$'}cell_present"
         echo "CELL_PWR_DISABLED=${'$'}cell_disabled"
+        if echo "${'$'}all_sys_pkgs" | grep -qx "package:com.oplus.battery"; then
+          echo "BAT_PKG_PRESENT=1"
+          if echo "${'$'}enabled_sys_pkgs" | grep -qx "package:com.oplus.battery"; then
+            echo "BAT_PKG_ENABLED=1"
+          else
+            echo "BAT_PKG_ENABLED=0"
+          fi
+        else
+          echo "BAT_PKG_PRESENT=0"
+          echo "BAT_PKG_ENABLED=1"
+        fi
         if pm path com.aiunit.aon >/dev/null 2>&1; then
           echo "AON_MISS=0"
         else
@@ -552,6 +567,8 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
         aodAllDayEnabled = aodImmediateOn,
         aodSwitchEnabled = aodSwitchOn,
         hasCellular = hasCellular,
+        batteryPkgPresent = values["BAT_PKG_PRESENT"] == "1",
+        batteryPkgDisabled = values["BAT_PKG_PRESENT"] == "1" && values["BAT_PKG_ENABLED"] != "1",
         lightSmart5gEnabled = values["SMART5G"] == "1",
         cellularPowerPkgPresent = cellPowerPresent,
         disabledCellularPowerPkgs = disabledCellPowerPkgs,
@@ -690,6 +707,25 @@ private fun buildScanItems(ctx: Context, s: BatterySnapshot): List<BatteryScanIt
             severity = BatteryScanSeverity.WARN,
             quickFix = BatteryQuickFix.REDUCE_VERBOSE_LOGS,
         )
+    }
+
+    if (s.batteryPkgPresent) {
+        items += if (!s.batteryPkgDisabled) {
+            BatteryScanItem(
+                id = "oplus_battery",
+                title = ctx.getString(R.string.battery_scan_battery_pkg_title),
+                summary = ctx.getString(R.string.battery_scan_battery_pkg_ok),
+                severity = BatteryScanSeverity.PASS,
+            )
+        } else {
+            BatteryScanItem(
+                id = "oplus_battery",
+                title = ctx.getString(R.string.battery_scan_battery_pkg_title),
+                summary = ctx.getString(R.string.battery_scan_battery_pkg_warn),
+                severity = BatteryScanSeverity.WARN,
+                quickFix = BatteryQuickFix.ENABLE_BATTERY_PKG,
+            )
+        }
     }
 
     if (s.hasCellular || s.cellularPowerPkgPresent) {
@@ -1027,6 +1063,7 @@ internal fun buildPersistedBatteryShell(ctx: Context, delayedOnly: Boolean = fal
 @Composable
 internal fun BatteryOptimizationScreen(
     onBack: () -> Unit,
+    onOpenSystemKeepAliveApps: () -> Unit = {},
     showBack: Boolean = true,
 ) {
     val ctx = LocalContext.current
@@ -1169,6 +1206,9 @@ internal fun BatteryOptimizationScreen(
                                                 ok
                                             }
                                             BatteryQuickFix.REDUCE_VERBOSE_LOGS -> runAction { fixVerboseLogsReduced(ctx) }
+                                            BatteryQuickFix.ENABLE_BATTERY_PKG -> runAction {
+                                                enableOplusBatteryPackage()
+                                            }
                                             BatteryQuickFix.FIX_CELLULAR_POWER -> runAction {
                                                 var ok = true
                                                 if (current.disabledCellularPowerPkgs.isNotEmpty()) {
@@ -1217,6 +1257,11 @@ internal fun BatteryOptimizationScreen(
                         title = stringResource(R.string.battery_agg_standby_title),
                         developerConfirmedSubtitle = stringResource(R.string.battery_agg_standby_sub),
                         enabled = enabled,
+                    )
+                    SettingsItemDivider()
+                    ArrowPreference(
+                        title = stringResource(R.string.ui_system_keepalive_apps),
+                        onClick = onOpenSystemKeepAliveApps,
                     )
                 }
             }
