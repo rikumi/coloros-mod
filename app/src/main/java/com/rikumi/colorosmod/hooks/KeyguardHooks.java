@@ -367,35 +367,57 @@ public final class KeyguardHooks {
         // 3) 系统侧滑返回放行: 临时摘掉 mSysUiFlags 里的 keyguard 位, 让侧滑走完系统 back 链路
         try {
             Class<?> detectorClass = XposedHelpers.findClass(CLS_SIDE_GESTURE_DETECTOR, lpparam.classLoader);
-            if (XposedBridge.hookAllMethods(detectorClass, "onMotionEventImpl",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!readBool(KEY_KEYGUARD_BOUNCER_SWIPE_BACK_ENABLED, false)) return;
-                            Object ksc = XposedHelpers.getObjectField(param.thisObject, "mKeyguardStateController");
-                            if (ksc == null || !isPrimaryBouncerShowing(ksc)) return;
-                            long flags = XposedHelpers.getLongField(param.thisObject, "mSysUiFlags");
-                            XposedHelpers.setAdditionalInstanceField(
-                                    param.thisObject, "bouncerSavedSysUiFlags", Long.valueOf(flags));
-                            XposedHelpers.setLongField(param.thisObject, "mSysUiFlags",
-                                    (flags & ~SYSUI_STATE_STATUS_BAR_KEYGUARD_SHOWING)
-                                            | SYSUI_STATE_ALLOW_GESTURE_IGNORING_BAR_VISIBILITY);
-                        }
-
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            Object saved = XposedHelpers.getAdditionalInstanceField(
-                                    param.thisObject, "bouncerSavedSysUiFlags");
-                            if (saved instanceof Long) {
-                                XposedHelpers.setAdditionalInstanceField(
-                                        param.thisObject, "bouncerSavedSysUiFlags", null);
-                                XposedHelpers.setLongField(param.thisObject, "mSysUiFlags", (Long) saved);
-                            }
-                        }
-                    }).isEmpty()) {
-                log("HOOK FAIL SideGestureDetector#onMotionEventImpl: method not found");
+            final java.lang.reflect.Field sysUiFlagsField =
+                    XposedHelpers.findFieldIfExists(detectorClass, "mSysUiFlags");
+            if (sysUiFlagsField == null) {
+                log("HOOK SKIP SideGestureDetector#onMotionEventImpl: mSysUiFlags field not found");
             } else {
-                log("HOOK OK SideGestureDetector#onMotionEventImpl (bouncer_swipe_back)");
+                final java.lang.reflect.Field keyguardStateControllerField =
+                        XposedHelpers.findFieldIfExists(detectorClass, "mKeyguardStateController");
+                if (XposedBridge.hookAllMethods(detectorClass, "onMotionEventImpl",
+                        new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (!readBool(KEY_KEYGUARD_BOUNCER_SWIPE_BACK_ENABLED, false)) return;
+                                try {
+                                    boolean bouncerShowing;
+                                    if (keyguardStateControllerField != null) {
+                                        Object ksc = keyguardStateControllerField.get(param.thisObject);
+                                        bouncerShowing = ksc != null && isPrimaryBouncerShowing(ksc);
+                                    } else {
+                                        bouncerShowing = isBouncerShowingFromKeyguardViewManager();
+                                    }
+                                    if (!bouncerShowing) return;
+                                    long flags = sysUiFlagsField.getLong(param.thisObject);
+                                    XposedHelpers.setAdditionalInstanceField(
+                                            param.thisObject, "bouncerSavedSysUiFlags", Long.valueOf(flags));
+                                    sysUiFlagsField.setLong(param.thisObject,
+                                            (flags & ~SYSUI_STATE_STATUS_BAR_KEYGUARD_SHOWING)
+                                                    | SYSUI_STATE_ALLOW_GESTURE_IGNORING_BAR_VISIBILITY);
+                                } catch (Throwable ignored) {
+                                    // Avoid log spam on OEM variants with different field layouts.
+                                }
+                            }
+
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                Object saved = XposedHelpers.getAdditionalInstanceField(
+                                        param.thisObject, "bouncerSavedSysUiFlags");
+                                if (saved instanceof Long) {
+                                    XposedHelpers.setAdditionalInstanceField(
+                                            param.thisObject, "bouncerSavedSysUiFlags", null);
+                                    try {
+                                        sysUiFlagsField.setLong(param.thisObject, (Long) saved);
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            }
+                        }).isEmpty()) {
+                    log("HOOK FAIL SideGestureDetector#onMotionEventImpl: method not found");
+                } else {
+                    log("HOOK OK SideGestureDetector#onMotionEventImpl (bouncer_swipe_back, kscField="
+                            + (keyguardStateControllerField != null) + ")");
+                }
             }
         } catch (Throwable t) {
             log("HOOK FAIL SideGestureDetector#onMotionEventImpl :: " + Log.getStackTraceString(t));
@@ -426,17 +448,43 @@ public final class KeyguardHooks {
     }
 
     private static boolean isPrimaryBouncerShowing(Object ksc) {
+        if (ksc == null) return false;
         try {
-            Object r = XposedHelpers.callMethod(ksc, "isPrimaryBouncerShowing");
-            if (r instanceof Boolean) return (Boolean) r;
+            java.lang.reflect.Method m = XposedHelpers.findMethodExactIfExists(
+                    ksc.getClass(), "isPrimaryBouncerShowing");
+            if (m != null) {
+                Object r = m.invoke(ksc);
+                if (r instanceof Boolean) return (Boolean) r;
+            }
+            java.lang.reflect.Field f = XposedHelpers.findFieldIfExists(
+                    ksc.getClass(), "mPrimaryBouncerShowing");
+            if (f != null) {
+                return f.getBoolean(ksc);
+            }
         } catch (Throwable ignored) {
-            // 退回读字段
         }
+        return false;
+    }
+
+    private static boolean isBouncerShowingFromKeyguardViewManager() {
+        Object kvm = sKeyguardViewManager;
+        if (kvm == null) return false;
         try {
-            return XposedHelpers.getBooleanField(ksc, "mPrimaryBouncerShowing");
-        } catch (Throwable t) {
-            return false;
+            java.lang.reflect.Method primary = XposedHelpers.findMethodExactIfExists(
+                    kvm.getClass(), "isPrimaryBouncerShowing");
+            if (primary != null) {
+                Object r = primary.invoke(kvm);
+                if (r instanceof Boolean) return (Boolean) r;
+            }
+            java.lang.reflect.Method showing = XposedHelpers.findMethodExactIfExists(
+                    kvm.getClass(), "isBouncerShowing");
+            if (showing != null) {
+                Object r = showing.invoke(kvm);
+                if (r instanceof Boolean) return (Boolean) r;
+            }
+        } catch (Throwable ignored) {
         }
+        return false;
     }
 
     private static float bouncerSwipeThresholdPx(View v, float startY) {
