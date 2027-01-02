@@ -793,6 +793,7 @@ public class XposedInit extends XposedModule {
             com.rikumi.colorosmod.hooks.AppNavigationHooks.onSettingsChanged();
             com.rikumi.colorosmod.hooks.GmsAutofillImeHooks.onSettingsChanged();
             com.rikumi.colorosmod.hooks.GmailPushFixHooks.onSettingsChanged();
+            com.rikumi.colorosmod.hooks.AdbWifiAutoOffHooks.onSettingsChanged();
         }
         if ("com.android.settings".equals(sHookedPackageName)) {
             SettingsHooks.onSettingsSnapshotPublished();
@@ -1030,6 +1031,8 @@ public class XposedInit extends XposedModule {
             catch (Throwable t) { log("system_server hot reload cleanup failed: " + t); }
             try { com.rikumi.colorosmod.hooks.WifiBssidHooks.cleanupForHotReload(); }
             catch (Throwable t) { log("WiFi hot reload cleanup failed: " + t); }
+            try { com.rikumi.colorosmod.hooks.AdbWifiAutoOffHooks.cleanupForHotReload(); }
+            catch (Throwable t) { log("adb_wifi auto-off hot reload cleanup failed: " + t); }
             return;
         }
         if ("com.android.settings".equals(sHookedPackageName)) {
@@ -1304,6 +1307,7 @@ public class XposedInit extends XposedModule {
             com.rikumi.colorosmod.hooks.DeviceRightsHooks.hookSystemServer(sSystemServerClassLoader);
             com.rikumi.colorosmod.hooks.GmsAutofillImeHooks.hook(sSystemServerClassLoader);
             com.rikumi.colorosmod.hooks.GmailPushFixHooks.hook(sSystemServerClassLoader);
+            com.rikumi.colorosmod.hooks.AdbWifiAutoOffHooks.hook(sSystemServerClassLoader);
             com.rikumi.colorosmod.hooks.RecentFreeformHistoryHooks.hook(systemServerLpparam());
             SystemServerHooks.hookStatusBarThirdPartyOverlayEvents(systemServerLpparam());
             SystemServerHooks.hookCompactCanvasCaptionInsets(systemServerLpparam());
@@ -1656,6 +1660,7 @@ public class XposedInit extends XposedModule {
             com.rikumi.colorosmod.hooks.DeviceRightsHooks.hookSystemServer(lpparam.classLoader);
             com.rikumi.colorosmod.hooks.GmsAutofillImeHooks.hook(lpparam.classLoader);
             com.rikumi.colorosmod.hooks.GmailPushFixHooks.hook(lpparam.classLoader);
+            com.rikumi.colorosmod.hooks.AdbWifiAutoOffHooks.hook(lpparam.classLoader);
             com.rikumi.colorosmod.hooks.RecentFreeformHistoryHooks.hook(lpparam);
             // system_server: 第三方悬浮窗变化事件, 供状态栏歌词避让功能按事件刷新窗口信息。
             SystemServerHooks.hookStatusBarThirdPartyOverlayEvents(lpparam);

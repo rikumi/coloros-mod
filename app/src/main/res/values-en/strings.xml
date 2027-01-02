@@ -17,7 +17,7 @@
     <string name="battery_opt_group_scan_all_ok">Drain diagnostics · All clear</string>
     <string name="battery_opt_group_scan_warns">Drain diagnostics · %1$d items</string>
     <string name="battery_opt_scanning_title">Scanning system state</string>
-    <string name="battery_opt_scanning_summary">Checking locks, GMS, Doze and services</string>
+    <string name="battery_opt_scanning_summary">Checking wireless ADB, GMS, scans and services</string>
     <string name="battery_scan_fix_action">Fix</string>
     <string name="battery_scan_close_action">Turn off</string>
     <string name="battery_scan_list_sep">, </string>
@@ -29,6 +29,9 @@
     <string name="battery_scan_mcast_ok">Wireless ADB off, no active lock</string>
     <string name="battery_scan_mcast_warn_adb">Wireless ADB on; turn off when idle</string>
     <string name="battery_scan_mcast_warn_other">%1$d active Wi-Fi multicast locks</string>
+    <string name="battery_scan_adb_auto_off_title">Auto-disable wireless ADB</string>
+    <string name="battery_scan_adb_auto_off_ok">Turns off 5 min after screen off when idle</string>
+    <string name="battery_scan_adb_auto_off_warn">Off; forgotten wireless ADB drains battery while idle</string>
     <string name="battery_scan_gms_title">GMS background &amp; redundant services</string>
     <string name="battery_scan_gms_ok">Recommendations off, no idle or redundant GMS</string>
     <string name="battery_scan_gms_ok_no_gms">Recommendations off, no empty MultiApp users</string>
@@ -41,9 +44,6 @@
     <string name="battery_scan_wifibt_issue_autoswitch">WLAN auto-switch scanning on</string>
     <string name="battery_scan_wifibt_issue_companion">unused %1$s scanning BLE</string>
     <string name="battery_scan_wifibt_issue_freezer">cached app freezer off</string>
-    <string name="battery_scan_doze_title">Stale Doze whitelist</string>
-    <string name="battery_scan_doze_ok">No uninstalled packages in whitelist</string>
-    <string name="battery_scan_doze_warn">%1$d uninstalled packages remaining</string>
     <string name="battery_scan_logs_title">Verbose system logs</string>
     <string name="battery_scan_logs_ok">Radio, sensor &amp; audio logs throttled</string>
     <string name="battery_scan_logs_warn">Verbose logs active, raising logd CPU</string>

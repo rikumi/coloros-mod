@@ -59,7 +59,6 @@ private const val PREF_PERSIST_VERBOSE_LOGS = "battery_opt_persist_verbose_logs"
 private const val PREF_PERSIST_AOD_NO_ALLDAY = "battery_opt_persist_aod_no_allday"
 private const val PREF_PERSIST_RESIDUAL_AON = "battery_opt_persist_residual_aon"
 private const val PREF_PERSIST_SMART_5G = "battery_opt_persist_smart5g"
-private const val PREF_PERSIST_CLEAN_STALE_DOZE = "battery_opt_persist_clean_stale_doze"
 private const val PREF_PERSIST_AGGRESSIVE_DOZE = "battery_opt_persist_aggressive_doze"
 private const val PREF_PERSIST_FORCED_STANDBY = "battery_opt_persist_forced_standby"
 
@@ -198,9 +197,9 @@ internal enum class BatteryScanSeverity { PASS, WARN, NEUTRAL }
 private enum class BatteryQuickFix {
     NONE,
     DISABLE_ADB_WIFI,
+    ENABLE_ADB_WIFI_AUTO_OFF,
     FIX_GMS_ISSUES,
     FIX_WIFI_BT_SCAN,
-    CLEAN_STALE_DOZE,
     REDUCE_VERBOSE_LOGS,
     FIX_CELLULAR_POWER,
     FIX_AOD_TAP_TO_SHOW,
@@ -219,6 +218,7 @@ private data class BatteryScanItem(
 private data class BatterySnapshot(
     val hasRoot: Boolean = false,
     val adbWifiEnabled: Boolean = false,
+    val adbWifiAutoOffEnabled: Boolean = false,
     val multicastLockCount: Int = 0,
     val networkRecDisabled: Boolean = false,
     val wifiScanAlwaysOff: Boolean = false,
@@ -227,8 +227,6 @@ private data class BatterySnapshot(
     val freezerEnabled: Boolean = false,
     val emptyMultiAppCount: Int = 0,
     val staleCompanionDevices: List<String> = emptyList(),
-    val staleDozeCount: Int = 0,
-    val otaInDozeWhitelist: Boolean = false,
     val gmsInstalled: Boolean = true,
     val runningRedundantGmsCount: Int = 0,
     val verboseLogsReduced: Boolean = false,
@@ -440,14 +438,6 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
           fi
         done | tr '\n' '|')
         echo "STALE_CDM_NAMES=${'$'}stale_cdm_names"
-        stale_doze=0
-        ota_doze=0
-        for p in $(dumpsys deviceidle 2>/dev/null | sed -n '/Whitelist user apps:/,/Whitelist (except idle)/p' | grep '^    ' | tr -d ' '); do
-          [ "${'$'}p" = "com.oplus.ota" ] && ota_doze=1
-          pm path "${'$'}p" >/dev/null 2>&1 || stale_doze=$((stale_doze + 1))
-        done
-        echo "STALE_DOZE=${'$'}stale_doze"
-        echo "OTA_DOZE=${'$'}ota_doze"
         echo "DOZE_CONST=$(settings get global device_idle_constants 2>/dev/null)"
         echo "FORCED_STANDBY=$(settings get global forced_app_standby_enabled 2>/dev/null)"
         if pm path com.google.android.gms >/dev/null 2>&1; then
@@ -536,6 +526,10 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
     return BatterySnapshot(
         hasRoot = true,
         adbWifiEnabled = values["ADB_WIFI"] == "1",
+        adbWifiAutoOffEnabled = ctx.settingsPrefs().getBoolean(
+            com.rikumi.colorosmod.hooks.AdbWifiAutoOffHooks.KEY,
+            false,
+        ),
         multicastLockCount = values["MCAST"]?.toIntOrNull() ?: 0,
         networkRecDisabled = values["NET_REC"] == "-1",
         wifiScanAlwaysOff = values["WIFI_SCAN"] == "0",
@@ -549,8 +543,6 @@ private fun scanBatterySnapshot(ctx: Context): BatterySnapshot {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct(),
-        staleDozeCount = values["STALE_DOZE"]?.toIntOrNull() ?: 0,
-        otaInDozeWhitelist = values["OTA_DOZE"] == "1",
         gmsInstalled = gmsInstalled,
         runningRedundantGmsCount = runningGms,
         verboseLogsReduced = logsReduced,
@@ -598,6 +590,23 @@ private fun buildScanItems(ctx: Context, s: BatterySnapshot): List<BatteryScanIt
             },
             severity = BatteryScanSeverity.WARN,
             quickFix = if (s.adbWifiEnabled) BatteryQuickFix.DISABLE_ADB_WIFI else BatteryQuickFix.NONE,
+        )
+    }
+
+    items += if (s.adbWifiAutoOffEnabled) {
+        BatteryScanItem(
+            id = "adb_wifi_auto_off",
+            title = ctx.getString(R.string.battery_scan_adb_auto_off_title),
+            summary = ctx.getString(R.string.battery_scan_adb_auto_off_ok),
+            severity = BatteryScanSeverity.PASS,
+        )
+    } else {
+        BatteryScanItem(
+            id = "adb_wifi_auto_off",
+            title = ctx.getString(R.string.battery_scan_adb_auto_off_title),
+            summary = ctx.getString(R.string.battery_scan_adb_auto_off_warn),
+            severity = BatteryScanSeverity.WARN,
+            quickFix = BatteryQuickFix.ENABLE_ADB_WIFI_AUTO_OFF,
         )
     }
 
@@ -659,24 +668,6 @@ private fun buildScanItems(ctx: Context, s: BatterySnapshot): List<BatteryScanIt
             summary = ctx.getString(R.string.battery_scan_detected_format, scanProblems.joinToString(sep)),
             severity = BatteryScanSeverity.WARN,
             quickFix = BatteryQuickFix.FIX_WIFI_BT_SCAN,
-        )
-    }
-
-    val dozeCleanCount = s.staleDozeCount + if (s.otaInDozeWhitelist) 1 else 0
-    items += if (dozeCleanCount == 0) {
-        BatteryScanItem(
-            id = "doze",
-            title = ctx.getString(R.string.battery_scan_doze_title),
-            summary = ctx.getString(R.string.battery_scan_doze_ok),
-            severity = BatteryScanSeverity.PASS,
-        )
-    } else {
-        BatteryScanItem(
-            id = "doze",
-            title = ctx.getString(R.string.battery_scan_doze_title),
-            summary = ctx.getString(R.string.battery_scan_doze_warn, dozeCleanCount),
-            severity = BatteryScanSeverity.WARN,
-            quickFix = BatteryQuickFix.CLEAN_STALE_DOZE,
         )
     }
 
@@ -791,6 +782,14 @@ private fun setBatteryPersistFlag(ctx: Context, key: String, value: Boolean) {
 
 private fun applyAdbWifiDisabled(): Boolean =
     runRoot("settings put global adb_wifi_enabled 0") != null
+
+private fun enableAdbWifiAutoOff(ctx: Context): Boolean {
+    ctx.settingsPrefs().edit()
+        .putBoolean(com.rikumi.colorosmod.hooks.AdbWifiAutoOffHooks.KEY, true)
+        .commit()
+    SettingsProvider.notifySettingsChanged(ctx)
+    return true
+}
 
 private fun fixNetworkRecDisabled(ctx: Context): Boolean {
     val ok = runRoot("settings put global network_recommendations_enabled -1") != null
@@ -962,17 +961,6 @@ private fun cleanEmptyMultiAppUsers(): Boolean =
         """.trimIndent(),
     ) != null
 
-private const val CLEAN_STALE_DOZE_CMD =
-    "for p in \$(dumpsys deviceidle 2>/dev/null | sed -n '/Whitelist user apps:/,/Whitelist (except idle)/p' | grep '^    ' | tr -d ' '); do " +
-        "pm path \"\$p\" >/dev/null 2>&1 || dumpsys deviceidle whitelist \"-\$p\" 2>/dev/null || true; " +
-        "done; dumpsys deviceidle whitelist -com.oplus.ota 2>/dev/null || true"
-
-private fun cleanStaleDozeWhitelist(ctx: Context): Boolean {
-    val ok = runRoot(CLEAN_STALE_DOZE_CMD) != null
-    if (ok) setBatteryPersistFlag(ctx, PREF_PERSIST_CLEAN_STALE_DOZE, true)
-    return ok
-}
-
 private fun applyAggressiveDoze(ctx: Context, enabled: Boolean): Boolean {
     val ok = runRoot(
         if (enabled) {
@@ -1032,9 +1020,6 @@ internal fun buildPersistedBatteryShell(ctx: Context, delayedOnly: Boolean = fal
     }
     if (prefs.getBoolean(PREF_PERSIST_REDUNDANT_GMS, false)) {
         cmds += buildRedundantGmsDisableCommand()
-    }
-    if (prefs.getBoolean(PREF_PERSIST_CLEAN_STALE_DOZE, false)) {
-        cmds += CLEAN_STALE_DOZE_CMD
     }
     return cmds.joinToString("; ")
 }
@@ -1155,6 +1140,9 @@ internal fun BatteryOptimizationScreen(
                                     {
                                         when (item.quickFix) {
                                             BatteryQuickFix.DISABLE_ADB_WIFI -> runAction { applyAdbWifiDisabled() }
+                                            BatteryQuickFix.ENABLE_ADB_WIFI_AUTO_OFF -> runAction {
+                                                enableAdbWifiAutoOff(ctx)
+                                            }
                                             BatteryQuickFix.FIX_GMS_ISSUES -> runAction {
                                                 var ok = true
                                                 if (!current.networkRecDisabled) ok = fixNetworkRecDisabled(ctx) && ok
@@ -1180,7 +1168,6 @@ internal fun BatteryOptimizationScreen(
                                                 }
                                                 ok
                                             }
-                                            BatteryQuickFix.CLEAN_STALE_DOZE -> runAction { cleanStaleDozeWhitelist(ctx) }
                                             BatteryQuickFix.REDUCE_VERBOSE_LOGS -> runAction { fixVerboseLogsReduced(ctx) }
                                             BatteryQuickFix.FIX_CELLULAR_POWER -> runAction {
                                                 var ok = true

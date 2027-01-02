@@ -18,7 +18,7 @@
     <string name="battery_opt_group_scan_all_ok">耗电问题扫描 · 状态良好</string>
     <string name="battery_opt_group_scan_warns">耗电问题扫描 · %1$d 项可优化</string>
     <string name="battery_opt_scanning_title">正在扫描系统状态</string>
-    <string name="battery_opt_scanning_summary">检测组播锁、GMS、白名单与后台服务</string>
+    <string name="battery_opt_scanning_summary">检测无线调试、GMS、后台扫描与系统服务</string>
     <string name="battery_scan_fix_action">修复</string>
     <string name="battery_scan_close_action">关闭</string>
     <string name="battery_scan_list_sep">、</string>
@@ -30,6 +30,9 @@
     <string name="battery_scan_mcast_ok">无线调试已关，无异常组播持锁</string>
     <string name="battery_scan_mcast_warn_adb">无线调试开启，非调试时建议关闭</string>
     <string name="battery_scan_mcast_warn_other">检测到 %1$d 个 Wi-Fi 组播持锁者</string>
+    <string name="battery_scan_adb_auto_off_title">无线调试自动关闭</string>
+    <string name="battery_scan_adb_auto_off_ok">息屏且无调试连接 5 分钟后将自动关闭</string>
+    <string name="battery_scan_adb_auto_off_warn">未启用，息屏忘关无线调试将持续耗电</string>
     <string name="battery_scan_gms_title">GMS 后台与冗余服务</string>
     <string name="battery_scan_gms_ok">网络评分推荐已关闭，无空分身与冗余服务</string>
     <string name="battery_scan_gms_ok_no_gms">网络评分推荐已关闭，无异常空分身</string>
@@ -42,9 +45,6 @@
     <string name="battery_scan_wifibt_issue_autoswitch">WLAN 自动切换扫描开启</string>
     <string name="battery_scan_wifibt_issue_companion">未使用的 %1$s 持续扫描</string>
     <string name="battery_scan_wifibt_issue_freezer">缓存应用冻结未启用</string>
-    <string name="battery_scan_doze_title">Doze 白名单残留</string>
-    <string name="battery_scan_doze_ok">白名单内无已卸载应用残留</string>
-    <string name="battery_scan_doze_warn">白名单残留 %1$d 个已卸载包</string>
     <string name="battery_scan_logs_title">高频系统日志级别</string>
     <string name="battery_scan_logs_ok">基带、传感器与音频日志已降级</string>
     <string name="battery_scan_logs_warn">高频日志未降级，可能拉高 logd CPU</string>
